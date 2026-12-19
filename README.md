@@ -1,10 +1,12 @@
 # CodexMaster
 
-[下载最新版本](https://github.com/wyz0903/CodexMaster/releases/latest) · [界面预览与校验值](https://wyz0903.github.io/tools/codexmaster/) · [English overview](https://wyz0903.github.io/en/tools/codexmaster/) · [MIT License](LICENSE)
+[下载 Windows 完整包与 Android 客户端](https://github.com/wyz0903/CodexMaster/releases/latest) · [界面预览与校验值](https://wyz0903.github.io/tools/codexmaster/) · [English overview](https://wyz0903.github.io/en/tools/codexmaster/) · [MIT License](LICENSE)
 
 在局域网内把 Windows 电脑的 Codex 文字对话同步到手机。手机只连接自己的电脑，无需登录 ChatGPT。电脑继续按原来的方式运行 Codex，仍需保持唤醒、联网。
 
 CodexMaster 是独立开发的开源工具，与 OpenAI 无隶属关系。仅在可信局域网中使用。请勿把管理或转发端口暴露到公网。
+
+<a href="https://wyz0903.github.io/tools/codexmaster/"><img src="https://wyz0903.github.io/previews/codexmaster/desktop.webp" width="73%" alt="电脑按项目选择要共享的会话"> <img src="https://wyz0903.github.io/previews/codexmaster/phone.webp" width="23%" alt="手机会话与未读筛选"></a>
 
 ## 下载与安装
 
