@@ -1,8 +1,7 @@
 import { render } from 'preact'
 import { useState, useEffect, useRef, useMemo, useLayoutEffect } from 'preact/hooks'
-import { md } from './markdown'
 import { Actions, Recover, describeModel } from './actions'
-import { useHistory } from './history'
+import { useHistory, formatMessage, prepareMessages, mergeTail } from './history'
 import { memo } from 'preact/compat'
 import {
   ArrowUp,
@@ -16,6 +15,7 @@ import {
   Link2,
   LockKeyhole,
   Plus,
+  Star,
   Search,
   SlidersHorizontal,
   X,
@@ -28,14 +28,16 @@ import {
   Palette,
   QrCode,
 } from 'lucide-preact'
-import { local, native, bridge, api, time, forget } from './api'
-import { Logo, SearchBar, CopyButton, ErrorBox, Theme, Disconnect, usePoll } from './common'
+import { local, native, bridge, api, time, forget, copy, fold } from './api'
+import { version, Logo, SearchBar, CopyButton, ErrorBox, Theme, Disconnect, usePoll } from './common'
 import { Admin } from './admin'
 import './style.css'
 
 const preview = local && location.search.includes('preview')
 function snippet(value = '') {
   return value
+    .split(/(?:^|\n)\s*(?:\||\x60{3}|~~~)/)[0]
+    .replace(/\\\[[\s\S]*?\\\]|\\\([^\n]*?\\\)|\$\$[\s\S]*?\$\$|\$[^$\n]+\$/g, ' 公式 ')
     .split(/\n| {2,}/)
     .filter((t) => !/^\s*(?:\||```|~~~)/.test(t))
     .join(' ')
@@ -45,9 +47,18 @@ function snippet(value = '') {
     .replace(/\s+/g, ' ')
     .trim()
 }
-const readId = (t) => localStorage.getItem('cm.read.' + t)
+const readId = (t) => {
+  try {
+    return localStorage.getItem('cm.read.' + t)
+  } catch {
+    return null
+  }
+}
 const mark = (thread, id) => {
-  if (id) localStorage.setItem('cm.read.' + thread, id)
+  if (!id || readId(thread) === id) return
+  try {
+    localStorage.setItem('cm.read.' + thread, id)
+  } catch {}
 }
 const savedUrl = location.hash.startsWith('#join=') ? location.href : ''
 if (savedUrl && !native) history.replaceState(null, '', location.pathname + location.search)
@@ -175,13 +186,128 @@ function Pair({ done, reason, cancel }) {
     </div>
   )
 }
+// Search stays on this phone. Only explicitly requested earlier pages are added.
+function Find({ rows, older, close, scroll }) {
+  const [term, search] = useState(''),
+    [picked, pick] = useState('')
+  const needle = fold(term)
+  const hits = useMemo(
+    () => (needle ? rows.filter((m) => fold(m.text).includes(needle)) : []),
+    [rows, needle],
+  )
+  const selected = hits.findIndex((m) => m.id === picked)
+  const index = selected < 0 ? hits.length - 1 : selected
+  const id = hits[index]?.id
+  function step(dir) {
+    if (hits.length) pick(hits[(index + dir + hits.length) % hits.length].id)
+  }
+  useLayoutEffect(() => {
+    if (!id) return
+    const post = document.getElementById('post-' + id)
+    if (!post) return
+    post.dataset.result = 'true'
+    const el = scroll.current
+    const range = el.getBoundingClientRect()
+    const area = post.getBoundingClientRect()
+    let y = area.top - range.top - 12
+    if (globalThis.CSS?.highlights && globalThis.Highlight) {
+      const walker = document.createTreeWalker(
+        post.querySelector('.markdown,.text'),
+        NodeFilter.SHOW_TEXT,
+      )
+      const ranges = []
+      const word = term.trim().toLowerCase()
+      for (let node; word && ranges.length < 128 && (node = walker.nextNode());) {
+        const value = node.data.toLowerCase()
+        for (let i = 0; ranges.length < 128 && (i = value.indexOf(word, i)) >= 0; i += word.length) {
+          if (i + word.length > node.length) break
+          const r = new Range()
+          r.setStart(node, i)
+          r.setEnd(node, i + word.length)
+          ranges.push(r)
+        }
+      }
+      if (ranges.length) {
+        CSS.highlights.set('cm-find', new Highlight(...ranges))
+        y = ranges[0].getBoundingClientRect().top - range.top - el.clientHeight * 0.32
+      }
+    }
+    el.scrollTop += y
+    return () => {
+      delete post.dataset.result
+      globalThis.CSS?.highlights?.delete('cm-find')
+    }
+  }, [id, term])
+  return (
+    <div
+      class="findPanel"
+      onKeyDown={(e) => {
+        if (e.isComposing) return
+        if (e.key === 'Escape') close()
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          step(e.shiftKey ? 1 : -1)
+        }
+      }}
+    >
+      <div class="row">
+        <SearchBar
+          value={term}
+          onInput={(value) => {
+            search(value)
+            pick('')
+          }}
+          focus
+          hint="查找已载入的消息"
+        />
+        <button class="icon" onClick={() => step(-1)} disabled={hits.length < 2} aria-label="上一条匹配">
+          <ArrowUp size={17} />
+        </button>
+        <button class="icon" onClick={() => step(1)} disabled={hits.length < 2} aria-label="下一条匹配">
+          <ArrowDown size={17} />
+        </button>
+      </div>
+      <div class="row">
+        <small class="grow" role="status">
+          {needle
+            ? hits.length
+              ? index + 1 + ' / ' + hits.length + ' 条匹配'
+              : '没有找到匹配的消息'
+            : '已载入 ' + rows.length + ' 条消息'}
+        </small>
+        {older.hasEarlier && (
+          <button class="link" disabled={older.reading} onClick={older.more}>
+            {older.reading ? '正在读取…' : '加载更早消息'}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+async function copyBlock(event) {
+  const button = event.target.closest('.copyCode')
+  if (!button) return
+  const source = button.closest('.codeBlock')?.querySelector('pre code')
+  if (!source) return
+  try {
+    await copy(source.textContent)
+    button.textContent = '已复制'
+  } catch {
+    button.textContent = '复制失败'
+  }
+  setTimeout(() => {
+    button.textContent = '复制'
+  }, 1600)
+}
+
 const Message = memo(
   function Message({ m }) {
     const [raw, toggle] = useState(false)
     const user = m.role === 'user'
-    const html = useMemo(() => (!user && !raw ? md.render(m.text) : ''), [m.text, raw, user])
+    const html = useMemo(() => (!user && !raw ? formatMessage(m.text) : ''), [m.text, raw, user])
     return (
-      <article class={user ? 'out' : 'in'}>
+      <article id={'post-' + m.id} class={user ? 'out' : 'in'}>
         <div class="by row">
           {user ? (
             '我'
@@ -203,10 +329,10 @@ const Message = memo(
           )}
           <CopyButton text={m.text} />
         </div>
-        {user || raw ? (
+        {user || raw || !html ? (
           <div class="text">{m.text}</div>
         ) : (
-          <div class="markdown" dangerouslySetInnerHTML={{ __html: html }} />
+          <div class="markdown" onClick={copyBlock} dangerouslySetInnerHTML={{ __html: html }} />
         )}
       </article>
     )
@@ -214,6 +340,7 @@ const Message = memo(
   (old, next) => old.m === next.m,
 )
 function Chat({ t, back, invalid, canWrite, repair, draft }) {
+  const [finding, find] = useState(false)
   const [model, openModel] = useState(false),
     [preferences, info] = useState(null)
   const reloadModel = usePoll(
@@ -231,7 +358,7 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
   )
   const [rows, set] = useState([]),
     [pending, queue] = useState([]),
-    [text, input] = useState(draft.current.get(t.id) || '')
+    [text, input] = useState(draft.current.get(t.id)?.text || '')
   const [loading, load] = useState(true),
     [sending, busy] = useState(false),
     [write, permit] = useState(canWrite)
@@ -243,7 +370,8 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
     box = useRef(),
     stick = useRef(true),
     last = useRef(''),
-    sent = useRef(null),
+    sent = useRef(draft.current.get(t.id)?.payload || null),
+    sendingNow = useRef(false),
     revision = useRef(null)
   const older = useHistory({
     thread: t.id,
@@ -257,6 +385,22 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
     back,
     invalid,
   })
+  useEffect(() => {
+    function keys(e) {
+      if (e.isComposing || model) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        if (finding) document.querySelector('.findPanel input')?.focus()
+        else find(true)
+      }
+      if (e.key === 'Escape' && finding) find(false)
+    }
+    window.addEventListener('keydown', keys)
+    return () => window.removeEventListener('keydown', keys)
+  }, [model, finding])
+  useEffect(() => {
+    if (bottom && rows.length) mark(t.id, rows.at(-1).id)
+  }, [bottom, rows, t.id])
   const alive = useRef(true)
   useEffect(
     () => () => {
@@ -274,20 +418,17 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
           return
         }
         if (preferences?.error) reloadModel()
-        revision.current = data.revision
         const list = data.messages
+        await prepareMessages(list)
+        if (off()) return
+        revision.current = data.revision
         if (list.length) {
           const newest = list.at(-1)
-          mark(t.id, newest.id)
-          if (last.current !== newest.id || last.currentText !== newest.text) {
-            const overlap = last.current && list.some((m) => m.id === last.current)
-            if (!overlap) {
-              older.reset(data.cursor)
-              set(list)
-            } else set((old) => [...old.filter((m) => !list.some((x) => m.id === x.id)), ...list])
-            last.current = newest.id
-            last.currentText = newest.text
-          }
+          if (!last.current || !list.some((m) => m.id === last.current)) {
+            older.reset(data.cursor)
+            set(list)
+          } else set((old) => mergeTail(old, list))
+          last.current = newest.id
         } else if (!last.current) older.reset(data.cursor)
         if (data.queue) {
           queue(data.queue)
@@ -315,14 +456,20 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
     if (stick.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [text])
   async function send() {
-    if (!text.trim() || sending || !write) return
+    if (!text.trim() || sendingNow.current || !write) return
+    sendingNow.current = true
     const payload =
       sent.current?.text === text ? sent.current : { id: crypto.randomUUID(), text, thread: t.id }
     sent.current = payload
+    draft.current.set(t.id, { text, payload })
     warn('')
     busy(true)
     try {
       const r = await api('send', payload)
+      if (r.state === 'queued' && draft.current.get(t.id)?.payload === payload)
+        draft.current.delete(t.id)
+      if (r.state === 'failed' && draft.current.get(t.id)?.payload === payload)
+        draft.current.set(t.id, { text })
       if (!alive.current) return
       if (r.state === 'queued') {
         revision.current = null
@@ -330,7 +477,6 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
           ...prev.filter((m) => m.clientId !== payload.id),
           { ...payload, id: r.qid, clientId: payload.id },
         ])
-        draft.current.delete(t.id)
         input('')
         sent.current = null
         stick.current = true
@@ -339,13 +485,19 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
         warn('Codex 拒绝了入队请求。请检查会话和版本。')
       } else warn('未能确认是否入队，请先在电脑核对。不会自动重发。')
     } catch (e) {
+      if (!alive.current) return
       if (e.code === 'unauthorized') invalid(e.message)
       else warn(e.message + ' 请核对队列，再使用原文重试。')
     } finally {
-      busy(false)
+      sendingNow.current = false
+      if (alive.current) busy(false)
     }
   }
-  const shown = pending.filter((q) => !rows.some((r) => r.clientId && r.clientId === q.clientId))
+  const shown = useMemo(() => {
+    if (!pending.length) return pending
+    const ids = new Set(rows.map((m) => m.clientId).filter(Boolean))
+    return pending.filter((q) => !ids.has(q.clientId))
+  }, [pending, rows])
   return (
     <div class="mobile chat">
       <div class="chathead row">
@@ -365,6 +517,14 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
             <span class="projectHint">{t.project}</span>
           </small>
         </div>
+        <button
+          class="icon"
+          aria-pressed={finding}
+          aria-label={finding ? '关闭消息查找' : '查找消息'}
+          onClick={() => find(!finding)}
+        >
+          {finding ? <X size={19} /> : <Search size={19} />}
+        </button>
         {!preview && write && preferences?.editable && (
           <button class="icon" onClick={() => openModel(true)} aria-label="模型与思考强度">
             <SlidersHorizontal size={19} />
@@ -374,6 +534,7 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
       {model && (
         <Actions initial="model" close={() => openModel(false)} thread={t} onConfigured={info} />
       )}
+      {finding && <Find rows={rows} older={older} scroll={scroll} close={() => find(false)} />}
       <Recover error={error} retry={refresh} repair={repair} />
       <div ref={scroll} class="timeline" onScroll={(e) => older.position(e.currentTarget)}>
         <div class="historyEdge" role="status">
@@ -390,18 +551,18 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
           <Message key={m.id} m={m} />
         ))}
       </div>
-      {!bottom && (
-        <button
-          class="down"
-          aria-label="回到底部"
-          onClick={() => {
-            scroll.current.scrollTop = scroll.current.scrollHeight
-          }}
-        >
-          <ArrowDown size={18} />
-        </button>
-      )}
       <div class="composer">
+        {!bottom && (
+          <button
+            class="down"
+            aria-label="回到底部"
+            onClick={() => {
+              scroll.current.scrollTop = scroll.current.scrollHeight
+            }}
+          >
+            <ArrowDown size={18} />
+          </button>
+        )}
         {!!shown.length && (
           <div class="queued">
             {shown.map((q) => (
@@ -416,32 +577,38 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
         {qerr && <small>暂时无法读取排队状态</small>}
         <ErrorBox text={sendErr} />
         {write ? (
-          <>
-            <div class="compose row">
-              <textarea
-                ref={box}
-                rows={1}
-                maxLength={50000}
-                placeholder="发消息给 Codex"
-                value={text}
-                disabled={sending}
-                onInput={(e) => {
-                  const value = e.currentTarget.value
-                  draft.current.set(t.id, value)
-                  input(value)
-                }}
-              />
-              <button
-                class="submit"
-                disabled={!text.trim() || sending}
-                aria-label="排队发送"
-                title="排队发送"
-                onClick={send}
-              >
-                <ArrowUp size={21} />
-              </button>
-            </div>
-          </>
+          <div class="compose row" role="group" aria-label="编写消息">
+            <textarea
+              ref={box}
+              rows={1}
+              maxLength={50000}
+              placeholder="发消息给 Codex"
+              value={text}
+              disabled={sending}
+              aria-label="给 Codex 的消息"
+              onKeyDown={(e) => {
+                if (!e.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault()
+                  send()
+                }
+              }}
+              onInput={(e) => {
+                const value = e.currentTarget.value
+                if (value) draft.current.set(t.id, { text: value, payload: sent.current })
+                else draft.current.delete(t.id)
+                input(value)
+              }}
+            />
+            <button
+              class="submit"
+              disabled={!text.trim() || sending}
+              aria-label="排队发送"
+              title="排队发送 · Ctrl + Enter"
+              onClick={send}
+            >
+              <ArrowUp size={21} />
+            </button>
+          </div>
         ) : (
           <div class="readonly">
             <LockKeyhole size={14} />
@@ -453,7 +620,26 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
   )
 }
 function Mobile() {
-  const draft = useRef(new Map())
+  const draft = useRef(new Map()),
+    listRevision = useRef('')
+  const [pins, setPins] = useState(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem('cm.pins') || '[]'))
+    } catch {
+      return new Set()
+    }
+  })
+  function remember(next) {
+    setPins(next)
+    try {
+      localStorage.setItem('cm.pins', JSON.stringify([...next]))
+    } catch {}
+  }
+  function togglePin(id) {
+    const next = new Set(pins)
+    if (!next.delete(id)) next.add(id)
+    remember(next)
+  }
   const [ready, change] = useState(preview || (!native && !!localStorage.getItem('cm.key') && !savedUrl))
   const [init, loading] = useState(native),
     [list, update] = useState([]),
@@ -483,6 +669,8 @@ function Mobile() {
   }
   function paired() {
     draft.current.clear()
+    listRevision.current = ''
+    remember(new Set())
     repair(false)
     change(true)
     explain('')
@@ -517,6 +705,12 @@ function Mobile() {
         return true
       }
       if (current) {
+        const close = document.querySelector('.chathead [aria-pressed="true"]')
+        if (close) {
+          close.click()
+          return true
+        }
+        if (document.querySelector('.chathead button:disabled')) return true
         select(null)
         return true
       }
@@ -532,6 +726,8 @@ function Mobile() {
   }, [current, tab, pairing])
   function invalid(why) {
     draft.current.clear()
+    listRevision.current = ''
+    remember(new Set())
     forget()
     change(false)
     repair(false)
@@ -552,8 +748,17 @@ function Mobile() {
   const refresh = usePoll(
     async (off) => {
       try {
-        const r = await api('list')
+        const r = await api('list', { revision: listRevision.current })
         if (off()) return
+        if (r.unchanged) {
+          err('')
+          return
+        }
+        listRevision.current = r.revision || ''
+        const ids = new Set(r.threads.map((t) => t.id))
+        for (const id of draft.current.keys()) if (!ids.has(id)) draft.current.delete(id)
+        if ([...pins].some((id) => !ids.has(id)))
+          remember(new Set([...pins].filter((id) => ids.has(id))))
         label(r.name)
         setWrite(r.write)
         extend(!!r.extend)
@@ -603,11 +808,14 @@ function Mobile() {
       />
     )
   const isNew = (t) => t.role === 'agent' && t.lastId && readId(t.id) !== t.lastId
-  const filtered = list.filter(
-    (t) =>
-      (!unread || isNew(t)) &&
-      (t.project + t.title + (t.snippet || '')).toLowerCase().includes(query.toLowerCase()),
-  )
+  const term = fold(query)
+  const filtered = list
+    .filter(
+      (t) =>
+        (!unread || isNew(t)) &&
+        (!term || fold(t.project + ' ' + t.title + ' ' + (t.snippet || '')).includes(term)),
+    )
+    .sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)))
   return (
     <div class="mobile home">
       <div class="mobileHead">
@@ -637,6 +845,7 @@ function Mobile() {
               <ArrowLeft size={21} />
             </button>
             <h2 class="grow">设置</h2>
+            <small>v{version}</small>
             <button class="icon" aria-label="刷新" onClick={refresh}>
               <RefreshCw size={17} />
             </button>
@@ -666,6 +875,17 @@ function Mobile() {
                   未读 <span>{list.filter(isNew).length}</span>
                 </button>
                 <span class="grow" />
+                {unread && filtered.length > 0 && (
+                  <button
+                    class="link markRead"
+                    onClick={() => {
+                      for (const t of filtered) mark(t.id, t.lastId)
+                      filter(false)
+                    }}
+                  >
+                    标为已读
+                  </button>
+                )}
                 <button
                   class="icon"
                   aria-label="搜索"
@@ -680,34 +900,51 @@ function Mobile() {
               {searching && <SearchBar value={query} onInput={search} focus />}
             </div>
             {filtered.map((t) => (
-              <button
-                class={'threadRow ' + (isNew(t) ? 'new' : '')}
-                key={t.id}
-                onClick={() => {
-                  if (!native) history.pushState({}, '', '#chat')
-                  select(t)
-                }}
-              >
-                <div class="grow">
-                  <div class="row">
-                    <div class="title grow">{t.title}</div>
-                    <small>{time(t.updated)}</small>
+              <div class={'threadItem ' + (pins.has(t.id) ? 'pinned' : '')} key={t.id}>
+                <button
+                  class={'threadRow ' + (isNew(t) ? 'new' : '')}
+                  onClick={() => {
+                    if (!native) history.pushState({}, '', '#chat')
+                    select(t)
+                  }}
+                >
+                  <div class="grow">
+                    <div class="row">
+                      <div class="title grow">{t.title}</div>
+                      {isNew(t) && <i class="dot newDot" aria-label="未读" />}
+                      <small>{time(t.updated)}</small>
+                    </div>
+                    <div class="snippet">
+                      {draft.current.get(t.id)?.text ? (
+                        <>
+                          <span class="accent">草稿 · </span>
+                          {draft.current.get(t.id).text}
+                        </>
+                      ) : t.failed ? (
+                        '暂时无法同步'
+                      ) : (
+                        (t.role === 'user' ? '我 · ' : '') + (snippet(t.snippet) || '查看会话')
+                      )}
+                    </div>
+                    <div class="row">
+                      <small class="project">
+                        <Folder size={13} />
+                        {t.project}
+                      </small>
+                      {t.phase === 'commentary' && <small class="phaseTag">进度</small>}
+                      {t.personal && <small class="phaseTag">自选</small>}
+                    </div>
                   </div>
-                  <div class="snippet">
-                    {t.failed
-                      ? '暂时无法同步'
-                      : (t.role === 'user' ? '我 · ' : '') + (snippet(t.snippet) || '查看会话')}
-                  </div>
-                  <div class="row">
-                    <small class="project">
-                      <Folder size={13} />
-                      {t.project}
-                    </small>
-                    <span class="grow" />
-                    {isNew(t) && <i class="dot newDot" aria-label="未读" />}
-                  </div>
-                </div>
-              </button>
+                </button>
+                <button
+                  class="pinAction icon"
+                  aria-pressed={pins.has(t.id)}
+                  aria-label={(pins.has(t.id) ? '取消置顶 ' : '置顶 ') + t.title}
+                  onClick={() => togglePin(t.id)}
+                >
+                  <Star size={16} fill={pins.has(t.id) ? 'currentColor' : 'none'} />
+                </button>
+              </div>
             ))}
             {!filtered.length && !error && (
               <div class="empty">

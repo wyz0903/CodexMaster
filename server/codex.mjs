@@ -29,16 +29,23 @@ export class Codex {
     env = process.env,
     cwd = process.cwd(),
     args = ['app-server', '--stdio'],
+    timeoutMs = 18000,
   } = {}) {
     this.exe = exe
     this.env = env
     this.cwd = cwd
     this.args = args
+    this.timeoutMs = timeoutMs
     this.seq = 0
     this.cache = new Map()
     this.hosts = new Map()
   }
   async connection() {
+    if (typeof this.exe === 'function') {
+      this.resolving ??= this.exe()
+      this.exe = await this.resolving
+    }
+    if (this.stopped) throw unavailable()
     if (this.ready) return this.ready
     if (this.retryAt > Date.now()) throw unavailable()
     const env = { ...this.env }
@@ -54,6 +61,7 @@ export class Codex {
     const pending = new Map()
     const close = () => {
       if (this.child !== child) return
+      this.cache.clear()
       this.ready = null
       this.child = null
       this.retryAt = Date.now() + 2500
@@ -101,9 +109,13 @@ export class Codex {
     const rpc = (method, params) =>
       new Promise((resolve, reject) => {
         if (this.child !== child) return reject(unavailable())
-        if (pending.size > 20) return reject(new Fault('请求过多，请稍后再试。'))
+        if (pending.size >= 20) return reject(new Fault('请求过多，请稍后再试。'))
         const id = ++this.seq
-        const timer = setTimeout(close, 18000)
+        // A slow request must never tear down another active turn on this worker.
+        const timer = setTimeout(() => {
+          pending.delete(id)
+          reject(new Fault('Codex 响应超时，请稍后再试。', 504, 'timeout'))
+        }, this.timeoutMs)
         pending.set(id, {
           resolve: (v) => {
             clearTimeout(timer)
@@ -131,26 +143,40 @@ export class Codex {
     return this.ready
   }
   stop() {
+    this.stopped = true
+    this.cache.clear()
     for (const { worker } of this.hosts.values()) worker?.stop()
     this.hosts.clear()
     this.child?.stdin.destroy()
     this.child?.stdout.destroy()
     this.child?.kill()
   }
-  async call(method, params) {
+  async call(method, params, authorized) {
     if (!allowed.has(method)) throw new Error('Forbidden RPC')
-    return (await this.connection())(method, params)
+    const rpc = await this.connection()
+    if (authorized && !authorized()) throw new Fault('授权已变更。', 403, 'restricted')
+    return rpc(method, params)
   }
   memo(key, ttl, make) {
     const existing = this.cache.get(key)
     if (existing && existing.until > Date.now()) return existing.value
-    if (this.cache.size > 48) this.cache.clear()
-    const value = make().catch((err) => {
-      this.cache.delete(key)
-      throw err
-    })
-    this.cache.set(key, { until: Date.now() + ttl, value })
-    return value
+    if (!existing && this.cache.size >= 48) this.cache.delete(this.cache.keys().next().value)
+    // Share pending calls, including those that take longer than the response TTL.
+    const record = { until: Infinity }
+    record.value = Promise.resolve()
+      .then(make)
+      .then(
+        (value) => {
+          record.until = Date.now() + ttl
+          return value
+        },
+        (error) => {
+          if (this.cache.get(key) === record) this.cache.delete(key)
+          throw error
+        },
+      )
+    this.cache.set(key, record)
+    return record.value
   }
   async models() {
     return this.memo('models', 60000, async () => {
@@ -160,7 +186,7 @@ export class Codex {
         .map((m) => ({
           model: m.model,
           label: m.displayName || m.model,
-          efforts: m.supportedReasoningEfforts.map((x) => x.reasoningEffort),
+          efforts: (m.supportedReasoningEfforts || []).map((x) => x.reasoningEffort),
           defaultEffort: m.defaultReasoningEffort,
           preferred: m.isDefault,
         }))
@@ -181,6 +207,7 @@ export class Codex {
     const live = this.hosted(threadId)
     if (live) return { ...live, editable: true }
     const { thread } = await this.call('thread/read', { threadId, includeTurns: false })
+    if (thread?.id !== threadId || thread.ephemeral) throw new Fault('此会话不可用。', 404)
     return { model: thread.model, effort: thread.reasoningEffort, editable: false }
   }
   async configure(threadId, model, effort, authorized = () => true) {
@@ -246,7 +273,7 @@ export class Codex {
     return summary(thread)
   }
   async page(threadId, cursor = null) {
-    const load = async () => {
+    const read = async (cursor) => {
       let entries = [],
         next = null
       try {
@@ -277,22 +304,28 @@ export class Codex {
         )
         if (r.nextCursor) next = 'turn:' + r.nextCursor
       }
-      return { messages: entries.map(visible).filter(Boolean).reverse(), cursor: next }
+      const messages = []
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const message = visible(entries[i])
+        if (message) messages.push(message)
+      }
+      return { messages, cursor: next !== cursor ? next : null }
+    }
+    const load = async () => {
+      let page = await read(cursor)
+      // Long tool runs can fill an entire page with non-text events.
+      for (let i = 0; !page.messages.length && page.cursor && i < 4; i++) page = await read(page.cursor)
+      return page
     }
     return cursor ? load() : this.memo('page:' + threadId, 1500, load)
   }
   async history(threadId, cursor = null) {
-    let page = await this.page(threadId, cursor)
-    for (let i = 0; !page.messages.length && page.cursor && i < 4; i++)
-      page = await this.page(threadId, page.cursor)
-    if (!cursor) {
-      try {
-        page = { ...page, queue: await this.queue(threadId) }
-      } catch {
-        page = { ...page, queue: null }
-      }
-    }
-    return page
+    if (cursor) return this.page(threadId, cursor)
+    const [page, queue] = await Promise.all([
+      this.page(threadId),
+      this.queue(threadId).catch(() => null),
+    ])
+    return { ...page, queue }
   }
   async queue(threadId) {
     return this.memo('queue:' + threadId, 1500, async () => {
@@ -302,14 +335,19 @@ export class Codex {
         .filter((q) => q.text)
     })
   }
-  async enqueue(threadId, id, text) {
+  async enqueue(threadId, id, text, authorized) {
     // Same queue RPC as codex queue. No shell interpolation and no resume.
-    const r = await this.call('thread/queue/add', {
-      threadId,
-      clientUserMessageId: id,
-      input: [{ type: 'text', text, text_elements: [] }],
-    })
+    const r = await this.call(
+      'thread/queue/add',
+      {
+        threadId,
+        clientUserMessageId: id,
+        input: [{ type: 'text', text, text_elements: [] }],
+      },
+      authorized,
+    )
     this.cache.delete('queue:' + threadId)
+    this.cache.delete('page:' + threadId)
     const q = r.queuedSubmission
     if (!q || q.clientUserMessageId !== id || asText(q.input) !== text)
       throw new Fault('入队回执不一致，请核对桌面端。')

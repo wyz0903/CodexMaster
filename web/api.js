@@ -61,12 +61,14 @@ export async function api(path, data = {}) {
     clearTimeout(timeout)
   }
 }
+export const fold = (value) => value.normalize('NFKC').trim().toLowerCase()
+const today = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const calendar = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' })
 export function time(stamp) {
-  if (!stamp) return ''
+  if (!Number.isFinite(stamp) || !stamp) return ''
   const date = new Date(stamp)
-  return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-    : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+  if (!Number.isFinite(date.getTime())) return ''
+  return (date.toDateString() === new Date().toDateString() ? today : calendar).format(date)
 }
 export async function copy(text) {
   if (native) return bridge('copy', { text })

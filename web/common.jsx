@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { X, Search, Check, Copy, Monitor, Sun, Moon, AlertCircle } from 'lucide-preact'
 import { copy } from './api'
+export { version } from '../package.json'
 export function Logo({ small = false }) {
   return (
     <div class={'logo ' + (small ? 'sm' : '')}>
@@ -23,6 +24,8 @@ export function SearchBar({ value, onInput, focus = false, hint = '搜索会话�
       <Search size={17} />
       <input
         type="search"
+        aria-label={hint}
+        maxLength={150}
         autoFocus={focus}
         value={value}
         onInput={(e) => onInput(e.currentTarget.value)}
@@ -131,15 +134,17 @@ export function usePoll(run, interval, deps = [], active = true) {
         if (!document.hidden) await ref.current(() => cancelled)
       } finally {
         busy = false
-        if (!cancelled) timer = setTimeout(poll, interval)
+        if (!cancelled && !document.hidden) timer = setTimeout(poll, interval)
       }
     }
     poll()
     document.addEventListener('visibilitychange', poll)
+    window.addEventListener('online', poll)
     return () => {
       cancelled = true
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
+      window.removeEventListener('online', poll)
     }
   }, [generation, interval, active, ...deps])
   return () => bump((g) => g + 1)

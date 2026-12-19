@@ -1,6 +1,6 @@
 {
   "name": "codexmaster",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Follow and queue messages in Windows Codex conversations from Android over a trusted LAN.",
   "license": "MIT",
   "repository": "github:wyz0903/CodexMaster",

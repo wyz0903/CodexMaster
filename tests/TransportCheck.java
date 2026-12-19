@@ -16,8 +16,9 @@ public class TransportCheck {
         BufferedImage i=ImageIO.read(new File(args[0]));
         int w=i.getWidth(),h=i.getHeight();
         int[] pixels=i.getRGB(0,0,w,h,null,0,w);
-        byte[] y=new byte[pixels.length];
-        for(int k=0;k<y.length;k++)y[k]=(byte)(pixels[k]>>8);
+        // NV21 also carries chroma bytes after the luminance plane.
+        byte[] y=new byte[pixels.length*3/2];
+        for(int k=0;k<pixels.length;k++)y[k]=(byte)(pixels[k]>>8);
         PlanarYUVLuminanceSource src=new PlanarYUVLuminanceSource(y,w,h,0,0,w,h,false);
         String url=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(src))).getText();
         Matcher m=Transport.JOIN.matcher(url);

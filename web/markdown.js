@@ -1,35 +1,40 @@
 import MarkdownIt from 'markdown-it'
-import katex from 'katex'
-import hljs from 'highlight.js/lib/core'
-import javascript from 'highlight.js/lib/languages/javascript'
-import typescript from 'highlight.js/lib/languages/typescript'
-import python from 'highlight.js/lib/languages/python'
-import bash from 'highlight.js/lib/languages/bash'
-import json from 'highlight.js/lib/languages/json'
-import sql from 'highlight.js/lib/languages/sql'
-import xml from 'highlight.js/lib/languages/xml'
-import css from 'highlight.js/lib/languages/css'
-import cpp from 'highlight.js/lib/languages/cpp'
+let katex, hljs, style
+function loadFonts() {
+  if (style || typeof document === 'undefined') return style
+  return (style = new Promise((resolve) => {
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.href = '/math.css'
+    link.onload = link.onerror = resolve
+    document.head.append(link)
+  }))
+}
 
-for (const [name, language] of Object.entries({
-  javascript,
-  typescript,
-  python,
-  bash,
-  json,
-  sql,
-  xml,
-  css,
-  cpp,
-}))
-  hljs.registerLanguage(name, language)
+export async function prepare(messages) {
+  const has = (pattern) => messages.some((m) => m.role === 'agent' && pattern.test(m.text))
+  const jobs = []
+  if (!katex && has(/\$\$|\$(?=\S)[^$\n]{1,6000}\$|\\[([]|(?:\x60\x60\x60|~~~)\s*(?:math|tex|latex)\b/i))
+    jobs.push(
+      Promise.all([import('katex'), loadFonts()]).then(([m]) => {
+        katex = m.default
+      }),
+    )
+  if (!hljs && has(/(?:\x60\x60\x60|~~~)\s*[\w+-]/))
+    jobs.push(
+      import('./syntax.js').then((m) => {
+        hljs = m.default
+      }),
+    )
+  if (jobs.length) await Promise.allSettled(jobs)
+}
 export const md = new MarkdownIt({
   html: false,
   breaks: true,
   linkify: false,
   typographer: false,
   highlight(code, language) {
-    if (language && code.length < 32000 && hljs.getLanguage(language))
+    if (language && code.length < 32000 && hljs?.getLanguage(language))
       return hljs.highlight(code, { language, ignoreIllegals: true }).value
     return ''
   },
@@ -45,14 +50,16 @@ md.renderer.rules.fence = (tokens, i, ...rest) => {
   if (/^(math|latex|tex)$/i.test(label)) return math(tokens[i].content, true)
   return (
     '<div class="codeBlock">' +
-    (label ? '<div class="codeLang">' + escape(label.slice(0, 40)) + '</div>' : '') +
+    '<div class="codeLang"><span>' +
+    escape(label.slice(0, 40) || '代码') +
+    '</span><button class="copyCode" aria-label="复制代码">复制</button></div>' +
     fence(tokens, i, ...rest) +
     '</div>'
   )
 }
 function math(text, displayMode) {
   try {
-    if (text.length < 6000)
+    if (katex && text.length < 6000)
       return katex.renderToString(text, {
         displayMode,
         throwOnError: true,

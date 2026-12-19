@@ -35,7 +35,7 @@ public final class Main extends Activity {
     }
     private final ExecutorService io=Executors.newFixedThreadPool(3);
     private String scanId,notifyId;
-    private String[] pending;
+    private volatile String[] pending;
     private static final String HOST="client.codexmaster.invalid";
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
@@ -62,7 +62,7 @@ public final class Main extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
                 Uri u=r.getUrl();
                 String f=u.getPath();
-                if("https".equals(u.getScheme())&&HOST.equals(u.getAuthority())&&f!=null&&f.matches("/(index\\.html|main\\.js|theme\\.js|main\\.css|math\\.css|icon(192)?\\.png|app\\.webmanifest)")){
+                if("https".equals(u.getScheme())&&HOST.equals(u.getAuthority())&&f!=null&&f.matches("/(index\\.html|(main|chunk|markdown|katex|syntax|theme)\\.js|main\\.css|math\\.css|icon(192)?\\.png|app\\.webmanifest)")){
                     String mime=f.endsWith("html")?"text/html":f.endsWith("js")?"application/javascript":f.endsWith("css")?"text/css":f.endsWith("png")?"image/png":"application/json";
                     try{
                         Map<String,String> headers=new HashMap<>();
@@ -124,6 +124,7 @@ public final class Main extends Activity {
                 if(values==null)throw new IOException();
                 result=Transport.post(values[0],values[1],"","check",b);
                 if(result.has("key"))synchronized(Transport.class){
+                    if(values!=pending)throw new IOException();
                     prefs.edit().putString("key",result.getString("key")).putString("publicPin",result.optString("publicPin")).putString("url",values[0]).putString("pin",values[1]).putString("name",result.optString("name")).commit();
                     pending=null;result.remove("key");
                 }
@@ -136,7 +137,7 @@ public final class Main extends Activity {
                     requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},12);
                 else startWatch();
             });return;
-            case "forget":stopService(new Intent(this,Watch.class));synchronized(Transport.class){prefs.edit().clear().commit();}result=new JSONObject();break;
+            case "forget":stopService(new Intent(this,Watch.class));synchronized(Transport.class){pending=null;prefs.edit().clear().commit();}result=new JSONObject();break;
             case "copy":{
                 String text=b.getString("text");
                 runOnUiThread(()->{
@@ -163,6 +164,6 @@ public final class Main extends Activity {
         }
     }
     @Override protected void onActivityResult(int req,int code,Intent data){
-        if(req==11)reply(scanId,kv("url",code==RESULT_OK?data.getStringExtra("url"):""));
+        if(req==11)reply(scanId,kv("url",code==RESULT_OK&&data!=null?data.getStringExtra("url"):""));
     }
 }

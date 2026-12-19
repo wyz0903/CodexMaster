@@ -1,40 +1,53 @@
-// Only the application shell is cached. Conversations and credentials never enter Cache Storage.
-const version = 'codexmaster-shell-4'
+// Never cache API responses, sessions, or cross-origin requests.
+const version = 'codexmaster-shell-5'
+const shell = new Set([
+  '/',
+  '/index.html',
+  '/main.js',
+  '/theme.js',
+  '/chunk.js',
+  '/syntax.js',
+  '/markdown.js',
+  '/katex.js',
+  '/main.css',
+  '/math.css',
+  '/icon.png',
+  '/icon192.png',
+  '/app.webmanifest',
+])
 self.addEventListener('install', (e) => e.waitUntil(self.skipWaiting()))
 self.addEventListener('activate', (e) =>
   e.waitUntil(
-    Promise.all([
-      self.clients.claim(),
-      caches.delete('codexmaster-shell-1'),
-      caches.delete('codexmaster-shell-2'),
-      caches.delete('codexmaster-shell-3'),
-    ]),
+    (async () => {
+      const names = await caches.keys()
+      await Promise.all(
+        names
+          .filter((n) => n.startsWith('codexmaster-shell-') && n !== version)
+          .map((n) => caches.delete(n)),
+      )
+      await self.clients.claim()
+    })(),
   ),
 )
 self.addEventListener('fetch', (e) => {
-  if (
-    e.request.method !== 'GET' ||
-    ![
-      '/',
-      '/main.js',
-      '/theme.js',
-      '/main.css',
-      '/math.css',
-      '/icon.png',
-      '/icon192.png',
-      '/app.webmanifest',
-    ].includes(new URL(e.request.url).pathname)
-  )
-    return
+  const { origin, pathname } = new URL(e.request.url)
+  if (e.request.method !== 'GET' || origin !== self.location.origin || !shell.has(pathname)) return
   e.respondWith(
     (async () => {
-      const cache = await caches.open(version)
       try {
-        const r = await fetch(e.request)
-        if (r.ok) await cache.put(new URL(e.request.url).pathname, r.clone())
-        return r
+        const response = await fetch(e.request)
+        if (response.ok) {
+          const copy = response.clone()
+          e.waitUntil(
+            caches
+              .open(version)
+              .then((cache) => cache.put(pathname, copy))
+              .catch(() => {}),
+          )
+        }
+        return response
       } catch {
-        return (await cache.match(new URL(e.request.url).pathname)) || Response.error()
+        return (await caches.match(pathname, { cacheName: version })) || Response.error()
       }
     })(),
   )

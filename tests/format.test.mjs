@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { md } from '../web/markdown.js'
-test('TeX inline and display, tables, code and unsafe input', () => {
+import { md, prepare } from '../web/markdown.js'
+test('TeX inline and display, tables, code and unsafe input', async () => {
+  await prepare([{ role: 'agent', text: '$x$' }])
   for (const body of [
     '\\(\\alpha_i\\)',
     '$x^2$',
@@ -27,4 +28,13 @@ test('TeX inline and display, tables, code and unsafe input', () => {
     ),
     /<img|<script|<a /,
   )
+})
+
+test('load source highlighting on demand and leave unknown languages as text', async () => {
+  const fence = (lang) => '\x60\x60\x60' + lang + '\npublic class Test { int i = 1; }\n\x60\x60\x60'
+  await prepare([{ role: 'agent', text: fence('java') }])
+  assert.match(md.render(fence('java')), /hljs-keyword/)
+  assert.match(md.render(fence('csharp')), /hljs-keyword/)
+  assert.doesNotMatch(md.render(fence('unknown')), /hljs-keyword/)
+  assert.match(md.render(fence('js')), /class="copyCode"/)
 })

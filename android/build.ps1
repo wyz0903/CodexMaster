@@ -5,7 +5,7 @@ $Sdk=if ($env:ANDROID_HOME){$env:ANDROID_HOME}else{"$env:LOCALAPPDATA\Android\Sd
 $Tools=Join-Path $Sdk 'build-tools\36.0.0'
 $Platform=Join-Path $Sdk 'platforms\android-36\android.jar'
 $Tmp=Join-Path $PWD '.work\android'
-$Classes=Join-Path $Tmp 'classes'
+$Classes=Join-Path $Tmp 'classes-r8'
 $Dex=Join-Path $Tmp 'dex'
 $Jar=Join-Path $PWD '.work\zxing.jar'
 $Keys=Join-Path $env:LOCALAPPDATA 'CodexMaster\signing'
@@ -38,7 +38,15 @@ $Sources=(Get-ChildItem .\android\src\*.java -File).FullName
 Test-BuildResult
 & jar.exe cf "$Tmp\app.jar" -C $Classes .
 Test-BuildResult
-& "$Tools\d8.bat" --release --min-api 28 --lib $Platform --output $Dex "$Tmp\app.jar" $Jar
+# Only the QR decoder and the app's reachable code go into the phone package.
+@'
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault,InnerClasses,EnclosingMethod
+-keep public class local.codexmaster.mobile.Main { public <init>(); }
+-keep public class local.codexmaster.mobile.Scan { public <init>(); }
+-keep public class local.codexmaster.mobile.Watch { public <init>(); }
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
+'@ | Set-Content -Encoding ascii "$Tmp\rules.pro"
+& java.exe -Xmx512m -cp "$Tools\lib\d8.jar" com.android.tools.r8.R8 --release --min-api 28 --lib $Platform --pg-conf "$Tmp\rules.pro" --pg-map-output "$Tmp\mapping.txt" --output $Dex "$Tmp\app.jar" $Jar
 Test-BuildResult
 Copy-Item -LiteralPath "$Tmp\base.apk" -Destination "$Tmp\app.apk" -Force
 Push-Location $Dex

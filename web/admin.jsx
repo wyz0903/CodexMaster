@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'preact/hooks'
+import { useState, useEffect, useRef, useMemo } from 'preact/hooks'
 import {
   Settings2,
   Smartphone,
@@ -11,8 +11,8 @@ import {
   Folder,
   ChevronRight,
 } from 'lucide-preact'
-import { api, time } from './api'
-import { Logo, ErrorBox, SearchBar, CopyButton, Theme, Disconnect, usePoll } from './common'
+import { api, time, fold as normalize } from './api'
+import { version, Logo, ErrorBox, SearchBar, CopyButton, Theme, Disconnect, usePoll } from './common'
 const manage = (path, data) => api('manage/' + path, data)
 
 function PairRequest({ d, act }) {
@@ -60,19 +60,19 @@ function ProjectList({ list, selected, busy, act, searching }) {
   })
   const [searchFolds, setSearchFolds] = useState(new Set())
   useEffect(() => setSearchFolds(new Set()), [searching])
-  const projects = new Map()
-  // Sorting before grouping also places the most recently used project first.
-  for (const t of [...new Map(list.map((t) => [t.id, t])).values()].sort(
-    (a, b) => b.updated - a.updated,
-  )) {
-    const name = t.project || '本地项目'
-    if (!projects.has(name)) projects.set(name, [])
-    projects.get(name).push(t)
-  }
+  const profiles = useMemo(() => {
+    const projects = new Map()
+    for (const t of [...new Map(list.map((t) => [t.id, t])).values()].sort(
+      (a, b) => b.updated - a.updated,
+    )) {
+      const name = t.project || '本地项目'
+      if (!projects.has(name)) projects.set(name, [])
+      projects.get(name).push(t)
+    }
+    return [...projects]
+  }, [list])
   const collapsed = searching ? searchFolds : folded
-  function toggle(name) {
-    const next = new Set(collapsed)
-    if (!next.delete(name)) next.add(name)
+  function save(next) {
     if (searching) setSearchFolds(next)
     else {
       fold(next)
@@ -81,37 +81,70 @@ function ProjectList({ list, selected, busy, act, searching }) {
       } catch {}
     }
   }
-  return [...projects].map(([name, threads]) => {
-    const open = !collapsed.has(name)
-    const count = threads.filter((t) => selected.has(t.id)).length
-    return (
-      <section key={name} class="projectBlock">
-        <button aria-expanded={open} class="projectHead row" onClick={() => toggle(name)} title={name}>
-          <ChevronRight size={14} />
-          <Folder size={16} />
-          <span class="title">{name}</span>
-          <small>{threads.length}</small>
-          <span class="grow" />
-          {count > 0 && <small class="accent">已共享 {count}</small>}
-        </button>
-        {open &&
-          threads.map((t) => (
+  function toggle(name) {
+    const next = new Set(collapsed)
+    if (!next.delete(name)) next.add(name)
+    save(next)
+  }
+  const expanded = profiles.some(([name]) => !collapsed.has(name))
+  return (
+    <>
+      {profiles.length > 1 && (
+        <div class="projectSummary row">
+          <small class="grow">
+            {profiles.length} 个项目 ·{' '}
+            {profiles.reduce((total, [, threads]) => total + threads.length, 0)} 个会话
+          </small>
+          <button
+            class="action"
+            onClick={() => {
+              const next = new Set(collapsed)
+              for (const [name] of profiles) expanded ? next.add(name) : next.delete(name)
+              save(next)
+            }}
+          >
+            {expanded ? '全部折叠' : '全部展开'}
+          </button>
+        </div>
+      )}
+      {profiles.map(([name, threads]) => {
+        const open = !collapsed.has(name)
+        const count = threads.filter((t) => selected.has(t.id)).length
+        return (
+          <section key={name} class="projectBlock">
             <button
-              key={t.id}
-              class={'gridRow threadRow ' + (selected.has(t.id) ? 'shared' : '')}
-              disabled={busy}
-              title={t.title}
-              onClick={() => act('share', { id: t.id, on: !selected.has(t.id) })}
-              aria-pressed={selected.has(t.id)}
+              aria-expanded={open}
+              class="projectHead row"
+              onClick={() => toggle(name)}
+              title={name}
             >
-              <span class="checkbox">{selected.has(t.id) && <Check size={12} />}</span>
-              <div class="title">{t.title}</div>
-              <small>{time(t.updated)}</small>
+              <ChevronRight size={14} />
+              <Folder size={16} />
+              <span class="title">{name}</span>
+              <small>{threads.length}</small>
+              <span class="grow" />
+              {count > 0 && <small class="accent">已共享 {count}</small>}
             </button>
-          ))}
-      </section>
-    )
-  })
+            {open &&
+              threads.map((t) => (
+                <button
+                  key={t.id}
+                  class={'gridRow threadRow ' + (selected.has(t.id) ? 'shared' : '')}
+                  disabled={busy}
+                  title={t.title}
+                  onClick={() => act('share', { id: t.id, on: !selected.has(t.id) })}
+                  aria-pressed={selected.has(t.id)}
+                >
+                  <span class="checkbox">{selected.has(t.id) && <Check size={12} />}</span>
+                  <div class="title">{t.title}</div>
+                  <small>{time(t.updated)}</small>
+                </button>
+              ))}
+          </section>
+        )
+      })}
+    </>
+  )
 }
 
 export function Admin() {
@@ -128,7 +161,19 @@ export function Admin() {
   const [remove, setRemove] = useState(null)
   const [panel, setPanel] = useState('library')
   const searchArea = useRef(null)
+  const [lookup, lookUp] = useState('')
   const loaded = useRef([])
+  const stateRevision = useRef('')
+  const activeQuery = useRef('')
+  activeQuery.current = query
+  useEffect(() => {
+    if (!query) {
+      lookUp('')
+      return
+    }
+    const id = setTimeout(() => lookUp(query), 175)
+    return () => clearTimeout(id)
+  }, [query])
   const viewport = useRef()
   useEffect(() => {
     if (viewport.current) viewport.current.scrollTop = 0
@@ -136,8 +181,13 @@ export function Admin() {
   usePoll(
     async (cancelled) => {
       try {
-        const next = await manage('state')
+        const next = await manage('state', { revision: stateRevision.current })
         if (!cancelled()) {
+          if (next.unchanged) {
+            if (error === '本地服务已停止，请重新启动。') err('')
+            return
+          }
+          stateRevision.current = next.revision || ''
           set(next)
           choose((old) =>
             next.interfaces.some((n) => n.ip === old)
@@ -159,7 +209,9 @@ export function Admin() {
     wait(true)
     err('')
     try {
-      set(await manage(path, data))
+      const next = await manage(path, data)
+      stateRevision.current = ''
+      set(next)
     } catch (e) {
       err(e.message)
     } finally {
@@ -169,8 +221,8 @@ export function Admin() {
   const fetchList = usePoll(
     async (cancelled) => {
       try {
-        const data = await manage('catalog', { query: query.trim() })
-        if (!cancelled()) {
+        const data = await manage('catalog', { query: lookup.trim() })
+        if (!cancelled() && lookup === activeQuery.current) {
           items((old) => (old.query === query && old.expanded ? old : { ...data, query }))
           setLoadError('')
         }
@@ -181,13 +233,14 @@ export function Admin() {
       }
     },
     30000,
-    [query],
+    [lookup],
     tab === 'all',
   )
   async function more() {
     try {
       progress(true)
-      const data = await manage('catalog', { query, cursor: catalog.cursor })
+      const data = await manage('catalog', { query: query.trim(), cursor: catalog.cursor })
+      if (activeQuery.current !== query) return
       items((old) =>
         old.query !== query
           ? old
@@ -225,6 +278,15 @@ export function Admin() {
   useEffect(() => {
     if (s?.pending.length) setPanel('devices')
   }, [s?.pending.length])
+  const selected = useMemo(() => new Map((s?.threads || []).map((t) => [t.id, t])), [s?.threads])
+  const term = normalize(query)
+  const list = useMemo(() => {
+    const matches = (t) => normalize(t.project + ' ' + t.title).includes(term)
+    if (tab === 'shared') return [...selected.values()].filter(matches)
+    const local = catalog.query === '' ? catalog.threads : loaded.current
+    return term ? [...local.filter(matches), ...(catalog.query === query ? catalog.threads : [])] : local
+  }, [tab, term, query, catalog, selected])
+  if (catalog.query === '') loaded.current = catalog.threads
   if (!s)
     return (
       <div class="loading">
@@ -232,29 +294,19 @@ export function Admin() {
         <ErrorBox text={error} />
       </div>
     )
-  const selected = new Map(s.threads.map((t) => [t.id, t]))
-  const term = query.trim().toLowerCase()
-  if (catalog.query === '') loaded.current = catalog.threads
-  const matches = (t) => (t.project + ' ' + t.title).toLowerCase().includes(term)
-  const list =
-    tab === 'shared'
-      ? s.threads.filter(matches)
-      : term
-        ? [...loaded.current.filter(matches), ...(catalog.query === query ? catalog.threads : [])]
-        : catalog.query === query
-          ? catalog.threads
-          : loaded.current
   const current = net === s.network?.ip && !!s.origin
   const phase = !s.origin ? 0 : s.pending.length ? 2 : s.invite ? 1 : s.devices.length ? 3 : 1
   return (
     <div class="console" data-panel={panel}>
       <header class="bar row">
         <Logo />
+        <span class="consoleName">本机控制台</span>
         <div class="grow" />
-        <div class="row muted">
+        <div class="row muted relayStatus">
           <i class={'dot ' + (s.origin ? 'live' : '')} />
           {s.origin ? '转发中' : s.waitingNetwork ? '等待网络' : '未开启'}
         </div>
+        <Theme compact />
         <button class="icon" aria-label="设置" title="设置" onClick={() => options(true)}>
           <Settings2 size={18} />
         </button>
@@ -275,6 +327,9 @@ export function Admin() {
           <div class="tools" ref={searchArea}>
             <div class="row">
               <h2>会话</h2>
+              <small class="quota" title="所有配对设备可见">
+                已共享 {s.threads.length} / 12
+              </small>
               <span class="grow" />
               <a class="action" href="/?preview" target="_blank" rel="noopener">
                 <Smartphone size={15} />
@@ -309,7 +364,7 @@ export function Admin() {
                 ))}
               </div>
               <span class="grow" />
-              <small>勾选后共享给所有配对设备</small>
+              <small>所有配对设备都能看到勾选的会话</small>
             </div>
             <ErrorBox text={loadError} />
           </div>
@@ -416,7 +471,13 @@ export function Admin() {
               <div class="row">
                 <Smartphone size={16} />
                 <b class="grow">{d.label}</b>
-                <small>{s.origin && d.last > Date.now() - 20000 ? '在线' : '未连接'}</small>
+                <small class={d.online ? 'online' : ''}>
+                  {d.connecting
+                    ? '等待手机连接'
+                    : s.origin && (d.online ?? d.last > Date.now() - 20000)
+                      ? '在线'
+                      : '未连接'}
+                </small>
               </div>
               <label class="row">
                 <input
@@ -473,13 +534,16 @@ function Preferences({ close, s, net, choose, busy, act, current, error }) {
     <dialog class="preferences" ref={ref} onClose={close}>
       <div class="row">
         <h2 class="grow">设置</h2>
+        <small>v{version}</small>
         <button class="icon" aria-label="关闭设置" onClick={close}>
           <X size={18} />
         </button>
       </div>
       <b>外观主题</b>
       <Theme />
-      <b>局域网接口</b>
+      <label for="settingsNet">
+        <b>局域网接口</b>
+      </label>
       <select id="settingsNet" value={net} onChange={(e) => choose(e.target.value)}>
         {s.interfaces.map((n) => (
           <option key={n.ip} value={n.ip}>

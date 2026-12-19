@@ -13,6 +13,7 @@ public final class Watch extends Service {
     private NotificationManager manager;
     private PendingIntent open;
     private boolean online=true;
+    private String revision="";
     public IBinder onBind(Intent i){return null;}
     private Notification.Builder note(String channel,String text){
         return new Notification.Builder(this,channel).setSmallIcon(R.drawable.notice)
@@ -35,18 +36,23 @@ public final class Watch extends Service {
     }
     private void sync(){
         try{
-            JSONObject r=Transport.api(this,"list",new JSONObject());
+            JSONObject r=Transport.api(this,"list",new JSONObject().put("revision",revision));
             if(!running)return;
             if("unauthorized".equals(r.optString("code"))){stopSelf();return;}
+            if(r.optBoolean("unchanged")){status(true);return;}
             JSONArray chats=r.getJSONArray("threads");
+            revision=r.optString("revision");
+            Set<String> active=new HashSet<>();
             boolean fresh=false;
             for(int n=0;n<chats.length();n++){
                 JSONObject chat=chats.getJSONObject(n);
                 String id=chat.getString("id"),msg=chat.optString("lastId");
+                active.add(id);
                 if(msg.isEmpty())continue;
                 String old=last.put(id,msg);
                 if(old!=null&&!old.equals(msg)&&"agent".equals(chat.optString("role")))fresh=true;
             }
+            last.keySet().retainAll(active);
             status(true);
             if(fresh&&running)manager.notify(2,note("message","Codex 有新回复，点按查看").setAutoCancel(true).build());
         }catch(Exception e){status(false);}

@@ -27,6 +27,20 @@ try {
   await testHistory(browser, f.url)
   await pc.goto(f.url)
   await pc.locator('.threadRow').first().waitFor()
+  // Only the dashboard shell is needed to manage sharing.
+  assert.deepEqual(
+    await pc.evaluate(() =>
+      performance
+        .getEntriesByType('resource')
+        .filter((e) => /\/(math\.css|katex\.js|markdown\.js|syntax\.js)$/.test(e.name))
+        .map((e) => e.name),
+    ),
+    [],
+  )
+  await click(pc, '全部折叠')
+  assert.equal(await pc.locator('.threadRow').count(), 0)
+  await click(pc, '全部展开')
+  await pc.locator('.threadRow').nth(6).waitFor()
   await pc.emulateMedia({ colorScheme: 'dark' })
   await pc.locator('html[data-theme=dark]').waitFor()
   await pc.getByLabel('设置', { exact: true }).click()
@@ -101,6 +115,18 @@ try {
   await mobile.locator('.threadRow').first().waitFor()
   assert.equal(await mobile.locator('.threadRow').count(), 3)
   await shot(mobile, 'phone')
+  await mobile.getByLabel('置顶 优化移动端页面布局', { exact: true }).click()
+  await mobile.reload()
+  await mobile.locator('.threadRow').first().waitFor()
+  assert.equal(await mobile.locator('.threadRow .title').first().textContent(), '优化移动端页面布局')
+  await mobile.getByLabel('取消置顶 优化移动端页面布局', { exact: true }).click()
+  await mobile.locator('.threadRow').first().getByText('检查登录流程与会话恢复').waitFor()
+  await mobile.setViewportSize({ width: 320, height: 680 })
+  await mobile.getByRole('button', { name: /^未读/ }).click()
+  const el = mobile.locator('.mobileTools')
+  assert(await el.evaluate((e) => e.scrollWidth <= e.clientWidth + 1), 'mobile tools overflow')
+  await mobile.getByRole('button', { name: /^全部会话/ }).click()
+  await mobile.setViewportSize({ width: 393, height: 830 })
   await pc.locator('.device').getByText('在线', { exact: true }).waitFor()
   await shot(pc, 'paired-pc')
   await mobile.getByLabel('添加会话').click()
@@ -138,6 +164,33 @@ try {
   await mobile.locator('.hljs-keyword').first().waitFor()
   await mobile.evaluate(() => document.fonts.ready)
   await shot(mobile, 'chat')
+  await mobile.evaluate(() =>
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (text) => {
+          window.copied = text
+        },
+      },
+    }),
+  )
+  await mobile.getByLabel('复制代码').click()
+  assert.equal(
+    await mobile.evaluate(() => window.copied),
+    await mobile.locator('pre code').first().textContent(),
+  )
+  await mobile.getByLabel('查找消息', { exact: true }).click()
+  const search = mobile.locator('.findPanel input')
+  await search.fill('登录')
+  await mobile.locator('article[data-result]').waitFor()
+  const found = await mobile.locator('article[data-result]').getAttribute('id')
+  await mobile.getByLabel('上一条匹配').click()
+  assert.notEqual(await mobile.locator('article[data-result]').getAttribute('id'), found)
+  await mobile.getByLabel('下一条匹配').click()
+  await shot(mobile, 'find')
+  await search.fill('不存在的字符串')
+  await mobile.getByText('没有找到匹配的消息').waitFor()
+  await search.press('Escape')
+  await mobile.locator('.findPanel').waitFor({ state: 'detached' })
   await mobile.locator('.modelSummary').getByText('demo · 思考强度 低').waitFor()
   assert.equal(await mobile.getByLabel('模型与思考强度').count(), 0)
   assert.equal(
@@ -231,8 +284,10 @@ try {
           },
           models: { model: 'demo', effort: 'high', editable: false, models: [] },
           history: { messages: [], queue: [], write: true },
+          send: { state: 'unknown' },
           watch: { watch: body.on },
         }
+        if (action === 'send') (window.sentIds ??= []).push(body.id)
         setTimeout(() => window.cmReply(id, sample[action]), action === 'check' ? 180 : 5)
       },
     }
@@ -244,6 +299,18 @@ try {
   await app.getByText('会话一').waitFor()
   await click(app, '会话一')
   await app.locator('textarea').waitFor()
+  await app.locator('textarea').fill('草稿测试')
+  await app.locator('textarea').press('Control+Enter')
+  await app.getByText(/未能确认是否入队/).waitFor()
+  await app.evaluate(() => window.cmBack())
+  await app.getByText(/草稿 ·/).waitFor()
+  await click(app, '会话一')
+  assert.equal(await app.locator('textarea').inputValue(), '草稿测试')
+  await app.getByLabel('排队发送').click()
+  await app.getByText(/未能确认是否入队/).waitFor()
+  const ids = await app.evaluate(() => window.sentIds)
+  assert.equal(ids.length, 2)
+  assert.equal(ids[0], ids[1])
   await app.evaluate(() => window.cmBack())
   await app.getByLabel('设置', { exact: true }).click()
   await click(app, '重新扫码配对')

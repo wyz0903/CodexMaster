@@ -1,6 +1,42 @@
 import { useRef, useState, useLayoutEffect, useEffect } from 'preact/hooks'
 import { api } from './api'
 
+let markdown
+export const formatMessage = (text) => markdown?.md.render(text)
+export async function prepareMessages(messages) {
+  if (!messages.some((m) => m.role === 'agent')) return
+  try {
+    markdown ??= await import('./markdown.js')
+    await markdown.prepare(messages)
+  } catch {
+    /* Keep raw text available when an optional module cannot load. */
+  }
+}
+
+// Keep already rendered history and reuse unchanged message objects when the tail changes.
+export function mergeTail(old, list) {
+  if (!old.length) return list
+  const incoming = new Map(list.map((m) => [m.id, m]))
+  const offset = old.findIndex((m) => incoming.has(m.id))
+  if (offset < 0) return list
+  const index = new Map(old.slice(offset).map((m) => [m.id, m]))
+  const merged = old.slice(0, offset)
+  for (const m of list) {
+    const prev = index.get(m.id)
+    merged.push(
+      prev &&
+        prev.text === m.text &&
+        prev.time === m.time &&
+        prev.phase === m.phase &&
+        prev.clientId === m.clientId &&
+        prev.role === m.role
+        ? prev
+        : m,
+    )
+  }
+  return merged.length === old.length && merged.every((m, i) => m === old[i]) ? old : merged
+}
+
 // One page of lookahead. Only reveal a small batch as the reader nears the top.
 export function useHistory({ thread, scroll, rows, set, loading, pending, stick, jump, back, invalid }) {
   const history = useRef(null)
@@ -42,10 +78,11 @@ export function useHistory({ thread, scroll, rows, set, loading, pending, stick,
       return
     const top = el.scrollTop
     const threshold = Math.min(330, el.clientHeight * 0.4)
-    if (top > Math.min(900, el.clientHeight)) return
+    if (!page.force && top > Math.min(900, el.clientHeight)) return
     // A fast scroll may cross the preload and reveal thresholds in one frame.
     if (page.buffer.length) {
-      if (top > threshold) return
+      if (!page.force && top > threshold) return
+      page.force = false
       const batch = page.buffer.splice(-8)
       const first = el.querySelector('article')
       anchor.current = { first, y: first?.getBoundingClientRect().top }
@@ -58,9 +95,11 @@ export function useHistory({ thread, scroll, rows, set, loading, pending, stick,
     if (!page.cursor || page.visited.has(page.cursor)) return
     const cursor = page.cursor
     page.waiting = true
-    if (top <= threshold) setReading(true)
+    if (page.force || top <= threshold) setReading(true)
     try {
       const r = await api('history', { thread, cursor })
+      if (history.current !== page) return
+      await prepareMessages(r.messages)
       if (history.current !== page) return
       page.visited.add(cursor)
       page.cursor = r.cursor
@@ -89,7 +128,7 @@ export function useHistory({ thread, scroll, rows, set, loading, pending, stick,
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 72
     stick.current = atBottom
     jump(atBottom)
-    if (history.current?.waiting) setReading(el.scrollTop < 90)
+    if (history.current?.waiting) setReading(history.current.force || el.scrollTop < 90)
     schedule()
   }
   useLayoutEffect(() => {
@@ -124,5 +163,16 @@ export function useHistory({ thread, scroll, rows, set, loading, pending, stick,
     show('')
     schedule()
   }
-  return { reset, position, reading, problem, retry }
+  const current = history.current
+  const hasEarlier = !!(
+    current?.buffer.length ||
+    (current?.cursor && !current.visited.has(current.cursor))
+  )
+  function more() {
+    if (current) {
+      current.force = true
+      retry()
+    }
+  }
+  return { reset, position, reading, problem, retry, hasEarlier, more }
 }

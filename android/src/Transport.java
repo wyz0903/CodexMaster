@@ -11,6 +11,8 @@ import java.util.regex.*;
 
 final class Transport {
     static final Pattern JOIN=Pattern.compile("^https://((?:\\d{1,3}\\.){3}\\d{1,3}):(\\d{1,5})/#join=([A-Za-z0-9_-]{43})\\.([a-f0-9]{64})$");
+    private static final Pattern HASH=Pattern.compile("[a-f0-9]{64}");
+    private static final Pattern METHOD=Pattern.compile("pair|check|list|history|send|unlink|catalog|choose|models|configure|new");
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("cm",Context.MODE_PRIVATE);}
     static JSONObject error(String message,String code){
         try{return new JSONObject().put("error",message).put("code",code);}
@@ -35,15 +37,18 @@ final class Transport {
             if(!("list".equals(path)||"history".equals(path))||!discover(s,url,key))throw error;
             result=post(s.getString("url",""),s.getString("pin",""),key,path,body);
         }
-        if("list".equals(path)&&result.optString("publicPin").matches("[a-f0-9]{64}")&&key.equals(s.getString("key","")))
-            s.edit().putString("publicPin",result.optString("publicPin")).apply();
+        String received=result.optString("publicPin");
+        if("list".equals(path)&&HASH.matcher(received).matches())synchronized(Transport.class){
+            if(key.equals(s.getString("key",""))&&!received.equals(s.getString("publicPin","")))
+                s.edit().putString("publicPin",received).apply();
+        }
         return result;
     }
     private static final java.util.concurrent.atomic.AtomicBoolean searching=new java.util.concurrent.atomic.AtomicBoolean();
     private static volatile long nextTry=System.nanoTime();
     private static boolean discover(SharedPreferences s,String oldUrl,String key){
         String publicPin=s.getString("publicPin","");
-        if(key.isEmpty()||!publicPin.matches("[a-f0-9]{64}")||System.nanoTime()<nextTry||!searching.compareAndSet(false,true))return false;
+        if(key.isEmpty()||!HASH.matcher(publicPin).matches()||System.nanoTime()<nextTry||!searching.compareAndSet(false,true))return false;
         nextTry=System.nanoTime()+12000000000L;
         try(DatagramSocket socket=new DatagramSocket(37423)){
             int port=new URL(oldUrl).getPort();
@@ -74,10 +79,15 @@ final class Transport {
     }
     // Use the QR certificate pin by default. After relocation, also support the trusted key
     // learned over that verified connection. Retain the platform's IP SAN checks.
-    static JSONObject post(String url,String pin,String key,String path,JSONObject body)throws Exception{
-        if(!path.matches("pair|check|list|history|send|unlink|catalog|choose|models|configure|new")||!pin.matches("(spki:)?[0-9a-f]{64}"))throw new IOException();
+    private static String activePin;
+    private static SSLSocketFactory sockets;
+    private static synchronized SSLSocketFactory socketFactory(String pin)throws Exception{
+        if(sockets!=null&&pin.equals(activePin))return sockets;
         final boolean useKey=pin.startsWith("spki:");
         final String fingerprint=useKey?pin.substring(5):pin;
+        if(!HASH.matcher(fingerprint).matches())throw new IOException();
+        final byte[] expected=new byte[32];
+        for(int i=0;i<32;i++)expected[i]=(byte)Integer.parseInt(fingerprint.substring(2*i,2*i+2),16);
         SSLContext tls=SSLContext.getInstance("TLS");
         tls.init(null,new TrustManager[]{new X509TrustManager(){
             public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
@@ -87,15 +97,20 @@ final class Transport {
                 chain[0].checkValidity();
                 try {
                     byte[] actual=MessageDigest.getInstance("SHA-256").digest(useKey?chain[0].getPublicKey().getEncoded():chain[0].getEncoded());
-                    byte[] expected=new byte[32];
-                    for(int i=0;i<32;i++)expected[i]=(byte)Integer.parseInt(fingerprint.substring(2*i,2*i+2),16);
                     if(!MessageDigest.isEqual(expected,actual))throw new CertificateException("pin mismatch");
                 }catch(NoSuchAlgorithmException e){throw new CertificateException(e);}
             }
         }},null);
+        sockets=tls.getSocketFactory();
+        activePin=pin;
+        return sockets;
+    }
+    static JSONObject post(String url,String pin,String key,String path,JSONObject body)throws Exception{
+        if(!METHOD.matcher(path).matches())throw new IOException();
+        SSLSocketFactory factory=socketFactory(pin);
         HttpsURLConnection c=(HttpsURLConnection)new URL(url+"/api/"+path).openConnection(Proxy.NO_PROXY);
         try{
-            c.setSSLSocketFactory(tls.getSocketFactory());c.setInstanceFollowRedirects(false);
+            c.setSSLSocketFactory(factory);c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(5500);c.setReadTimeout(20000);c.setRequestMethod("POST");c.setDoOutput(true);
             c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("X-CM","1");
             if(!key.isEmpty())c.setRequestProperty("Authorization","Bearer "+key);

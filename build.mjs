@@ -11,11 +11,15 @@ await build({
   target: 'node22',
   format: 'cjs',
   outfile: out + '/relay.cjs',
+  minify: true,
   legalComments: 'eof',
 })
 await build({
   entryPoints: ['web/main.jsx'],
   bundle: true,
+  format: 'esm',
+  splitting: true,
+  chunkNames: '[name]',
   jsx: 'automatic',
   jsxImportSource: 'preact',
   target: 'es2020',

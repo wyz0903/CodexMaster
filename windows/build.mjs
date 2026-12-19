@@ -2,7 +2,20 @@ import { copyFileSync, readFileSync, writeFileSync, mkdirSync, existsSync } from
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 const out = process.env.CM_OUT || 'dist'
+const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('Expected a numeric release version')
 mkdirSync('.work', { recursive: true })
+writeFileSync(
+  '.work/Version.cs',
+  `using System.Reflection;
+[assembly: AssemblyTitle("CodexMaster")]
+[assembly: AssemblyProduct("CodexMaster")]
+[assembly: AssemblyDescription("CodexMaster 局域网转发控制台")]
+[assembly: AssemblyVersion("${version}.0")]
+[assembly: AssemblyFileVersion("${version}.0")]
+[assembly: AssemblyInformationalVersion("${version}")]
+`,
+)
 copyFileSync(process.execPath, out + '/node.exe')
 copyFileSync(join(dirname(process.execPath), 'LICENSE'), out + '/Node-LICENSE.txt')
 const image = readFileSync(out + '/web/icon192.png')
@@ -26,6 +39,7 @@ execFileSync(
     '/win32icon:.work\\icon.ico',
     `/out:${out}\\CodexMaster.exe`,
     'windows\\Launcher.cs',
+    '.work\\Version.cs',
   ],
   { stdio: 'inherit' },
 )

@@ -5,8 +5,7 @@ import { networkInterfaces, hostname } from 'node:os'
 import { join, extname } from 'node:path'
 import { readFileSync, mkdirSync, existsSync, writeFileSync, renameSync } from 'node:fs'
 import { createSocket } from 'node:dgram'
-import forge from 'node-forge'
-import QRCode from 'qrcode'
+import { gzipSync } from 'node:zlib'
 import { Fault } from './codex.mjs'
 
 const random = () => randomBytes(32).toString('base64url')
@@ -39,7 +38,7 @@ function save(file, object) {
   renameSync(file + '.new', file)
 }
 // Keep one trusted PC key while issuing a certificate with the correct IP SAN.
-function certificate(home, ip) {
+async function certificate(home, ip) {
   const file = join(home, 'tls-' + ip + '.json')
   const current = load(file, null)
   const identity = join(home, 'tls-device.json')
@@ -51,7 +50,9 @@ function certificate(home, ip) {
     Date.parse(new X509Certificate(current.cert).validTo) > Date.now() + 86400000
   )
     return current
-  const { pki, md } = forge
+  const {
+    default: { pki, md },
+  } = await import('node-forge')
   const privateKey = key ? pki.privateKeyFromPem(key) : pki.rsa.generateKeyPair(2048).privateKey
   const publicKey = pki.rsa.setPublicKey(privateKey.n, privateKey.e)
   if (!existsSync(identity)) save(identity, { key: pki.privateKeyToPem(privateKey) })
@@ -101,6 +102,10 @@ const types = {
 const assets = new Set([
   '/index.html',
   '/main.js',
+  '/chunk.js',
+  '/markdown.js',
+  '/katex.js',
+  '/syntax.js',
   '/theme.js',
   '/main.css',
   '/math.css',
@@ -151,7 +156,9 @@ export function createRelay({
     ...db.threads,
     ...extras(d).filter((t) => !db.threads.some((shared) => shared.id === t.id)),
   ]
-  const inFlight = new Set()
+  const inFlight = new Set(),
+    files = new Map()
+  let inviteSerial = 0
   let grant = null,
     lan = null,
     network = null,
@@ -221,6 +228,7 @@ export function createRelay({
     }
     publicPin = ''
     grant = null
+    inviteSerial++
     clients.clear()
     if (lan) {
       lan.close()
@@ -239,7 +247,8 @@ export function createRelay({
       if (ip) {
         const iface = networks().find((n) => n.ip === ip)
         assert(iface, '网卡地址变更，请重新选择。')
-        const keys = tls || certificate(home, ip)
+        const keys = tls || (await certificate(home, ip))
+        if (paused) return
         const cert = new X509Certificate(keys.cert)
         assert(cert.checkIP(ip), '证书没有包含所选的 IP 地址。')
         const next = httpsServer(
@@ -247,6 +256,10 @@ export function createRelay({
           handler(false),
         )
         const actual = await listen(next, lanPort, ip)
+        if (paused) {
+          next.close()
+          return
+        }
         origin = 'https://' + ip + ':' + actual
         pin = digest(cert.raw)
         publicPin = digest(cert.publicKey.export({ format: 'der', type: 'spki' }))
@@ -265,6 +278,18 @@ export function createRelay({
     if (grant?.expires <= now) grant = null
     for (const [id, c] of clients) if (c.expires <= now) clients.delete(id)
   }
+  // Keep approvals provisional until the requesting device collects one.
+  function devices() {
+    const result = [...db.devices]
+    for (const client of clients.values()) if (client.device) result.push(client.device)
+    return result
+  }
+  function removeDevice(id) {
+    db.devices = db.devices.filter((d) => d.id !== id)
+    lastSeen.delete(id)
+    for (const [token, c] of clients) if (c.device?.id === id || c.replace === id) clients.delete(token)
+    commit()
+  }
   function settings() {
     cleanup()
     return {
@@ -281,7 +306,8 @@ export function createRelay({
       pending: [...clients]
         .filter(([, c]) => !c.answer)
         .map(([id, { label, code, ip }]) => ({ id, label, code, ip })),
-      devices: db.devices.map(({ id, label, created, write, extend, extra }) => ({
+      devices: devices().map(({ id, label, created, write, extend, extra, connecting }) => ({
+        connecting: !!connecting,
         id,
         label,
         created,
@@ -289,13 +315,21 @@ export function createRelay({
         extend: !!extend,
         extraCount: extend ? (extra || []).length : 0,
         last: lastSeen.get(id) || 0,
+        online: !!origin && (lastSeen.get(id) || 0) > Date.now() - 20000,
       })),
     }
   }
   async function manage(action, p) {
-    if (action === 'state') return settings()
+    cleanup()
+    if (action === 'state') {
+      const data = settings()
+      if (data.invite || data.pending.length) return data
+      const revision = digest(JSON.stringify(data))
+      return p.revision === revision ? { unchanged: true } : { ...data, revision }
+    }
     if (action === 'catalog') {
       assert(!p.query || (typeof p.query === 'string' && p.query.length <= 150))
+      assert(!p.cursor || (typeof p.cursor === 'string' && p.cursor.length <= 4096))
       return codex.list(p.query || '', p.cursor || null)
     }
     if (action === 'network') await connect(p.ip)
@@ -306,39 +340,43 @@ export function createRelay({
       assert(lan, '请先开启局域网。')
       const raw = random(),
         url = origin + '/#join=' + raw + '.' + pin
+      const serial = ++inviteSerial
+      grant = null
+      const { default: QRCode } = await import('qrcode')
       const image = await QRCode.toDataURL(url, {
         width: 480,
         margin: 3,
         errorCorrectionLevel: 'M',
         color: { dark: '#1c2638ff', light: '#ffffffff' },
       })
+      assert(serial === inviteSerial && lan, '配对请求已取消。', 409)
       grant = { raw, url, image, expires: Date.now() + 120000 }
     } else if (action === 'cancel') {
+      inviteSerial++
       grant = null
     } else if (action === 'decide') {
       const c = clients.get(p.id)
-      assert(c && !c.answer, '配对请求已过期。', 410)
+      assert(c && !c.answer && c.expires > Date.now(), '配对请求已过期。', 410)
       if (p.approve === true) {
         const previous = db.devices.find((d) => d.id === c.replace)
-        assert(previous || db.devices.length < 12, '设备数量达到上限。')
+        assert(previous || devices().length < 12, '设备数量达到上限。')
         const key = random()
-        db.devices.push({
+        c.device = {
+          connecting: true,
           id: random().slice(0, 20),
           label: c.label,
           created: Date.now(),
           hash: digest(key),
           write: p.write === true,
           extend: p.extend === true,
-          extra: p.extend === true ? previous?.extra || [] : [],
-        })
-        commit()
+          extra: [],
+        }
         c.answer = { key, name, publicPin }
       } else c.answer = { denied: true }
     } else if (action === 'revoke') {
-      db.devices = db.devices.filter((d) => d.id !== p.id)
-      commit()
+      removeDevice(p.id)
     } else if (action === 'permission') {
-      const d = db.devices.find((d) => d.id === p.id)
+      const d = devices().find((d) => d.id === p.id)
       assert(d, '找不到设备。')
       if (typeof p.write === 'boolean') d.write = p.write
       if (typeof p.extend === 'boolean') {
@@ -381,20 +419,31 @@ export function createRelay({
     if (action === 'check' && !preview) {
       const c = clients.get(p.id)
       assert(c && c.ip === addr, '配对请求已过期，请重新扫码。', 410)
-      if (c.answer?.key && c.replace) {
-        db.devices = db.devices.filter((d) => d.id !== c.replace)
-        commit()
+      if (c.device) {
+        const previous = db.devices.find((d) => d.id === c.replace)
+        assert(previous || db.devices.length < 12, '设备数量达到上限。', 409)
+        const { connecting, ...device } = c.device
+        if (previous && device.extend) device.extra = extras(previous)
+        const old = db.devices
+        db.devices = [...old.filter((d) => d.id !== c.replace), device]
+        try {
+          commit()
+        } catch (error) {
+          db.devices = old
+          throw error
+        }
+        if (previous) lastSeen.delete(previous.id)
       }
       if (c.answer) clients.delete(p.id)
       return c.answer || { waiting: true }
     }
-    const dev = preview
-      ? { id: 'preview', write: false }
-      : db.devices.find((d) => d.hash === digest(key))
+    const keyHash = preview ? null : digest(key)
+    const dev = preview ? { id: 'preview', write: false } : db.devices.find((d) => d.hash === keyHash)
     assert(dev, '此设备尚未配对或授权已撤销。', 401, 'unauthorized')
     lastSeen.set(dev.id, Date.now())
     const current = () => preview || db.devices.includes(dev)
-    const has = (id) => current() && available(dev).some((t) => t.id === id)
+    const has = (id) =>
+      current() && (db.threads.some((t) => t.id === id) || extras(dev).some((t) => t.id === id))
     const extended = () =>
       assert(
         !preview && dev.extend === true && current(),
@@ -438,11 +487,15 @@ export function createRelay({
         const editable = !!(dev.write && dev.extend && pref.editable)
         const models = editable ? await codex.models() : []
         assert(has(p.thread), '此会话未共享。', 403)
-        return { ...pref, editable, models }
+        const allowed = editable && !!(dev.write && dev.extend)
+        return { ...pref, editable: allowed, models: allowed ? models : [] }
       }
       extended()
       assert(dev.write, '此设备为只读。', 403)
-      return { models: await codex.models() }
+      const models = await codex.models()
+      extended()
+      assert(dev.write, '此设备为只读。', 403)
+      return { models }
     }
     if (action === 'configure') {
       extended()
@@ -487,35 +540,48 @@ export function createRelay({
       }
     }
     if (action === 'list') {
-      const threads = []
-      for (const t of available(dev)) {
-        try {
-          const page = await codex.page(t.id)
-          const m = page.messages.at(-1)
-          threads.push({
-            ...t,
-            personal: !db.threads.some((shared) => shared.id === t.id),
-            updated: m?.time || t.updated,
-            lastId: m?.id || '',
-            snippet: m?.preview || m?.text.slice(0, 140) || '',
-            role: m?.role,
-            phase: m?.phase,
-          })
-        } catch {
-          threads.push({ ...t, failed: true })
+      const batch = available(dev)
+      let index = 0
+      const threads = new Array(batch.length)
+      // Keep slots free for live history and queue RPCs even with a full list.
+      async function next() {
+        while (index < batch.length && current()) {
+          const i = index++,
+            t = batch[i]
+          if (!has(t.id)) continue
+          try {
+            const page = await codex.page(t.id)
+            const m = page.messages.at(-1)
+            threads[i] = {
+              ...t,
+              updated: m?.time || t.updated,
+              lastId: m?.id || '',
+              snippet: m?.preview || m?.text.slice(0, 140) || '',
+              role: m?.role,
+              phase: m?.phase,
+            }
+          } catch {
+            threads[i] = { ...t, failed: true }
+          }
         }
       }
-      return {
+      await Promise.all(Array.from({ length: Math.min(4, batch.length) }, next))
+      const shared = new Set(db.threads.map((t) => t.id))
+      const result = {
         name,
         publicPin,
         write: dev.write,
         extend: !!dev.extend,
-        threads: threads.filter((t) => has(t.id)).sort((a, b) => b.updated - a.updated),
+        threads: threads
+          .filter((t) => has(t.id))
+          .map((t) => ({ ...t, personal: !shared.has(t.id) }))
+          .sort((a, b) => b.updated - a.updated),
       }
+      const revision = digest(JSON.stringify(result))
+      return revision === p.revision ? { unchanged: true, revision, publicPin } : { ...result, revision }
     }
     if (action === 'unlink') {
-      db.devices = db.devices.filter((d) => d.id !== dev.id)
-      commit()
+      removeDevice(dev.id)
       return {}
     }
     assert(has(p.thread), '电脑已停止共享这个会话。', 403, 'unshared')
@@ -523,7 +589,7 @@ export function createRelay({
       assert(!p.cursor || (typeof p.cursor === 'string' && p.cursor.length <= 4096))
       const page = await codex.history(p.thread, p.cursor || null)
       assert(has(p.thread), '会话已取消共享', 403, 'unshared')
-      const revision = digest(JSON.stringify([page.messages, page.queue, dev.write]))
+      const revision = digest(JSON.stringify([page.messages, page.queue, page.cursor, dev.write]))
       if (!p.cursor && p.revision === revision) return { unchanged: true }
       return { ...page, revision, write: dev.write }
     }
@@ -545,10 +611,10 @@ export function createRelay({
       db.sent[p.id] = rec
       commit()
       try {
-        const qid = await codex.enqueue(p.thread, p.id, p.text)
+        const qid = await codex.enqueue(p.thread, p.id, p.text, () => !!dev.write && has(p.thread))
         rec.result = { state: 'queued', qid }
       } catch (e) {
-        if (e.rpc !== undefined) rec.result = { state: 'failed' }
+        if (e.rpc !== undefined || e.code === 'restricted') rec.result = { state: 'failed' }
       }
       commit()
       return rec.result
@@ -582,9 +648,31 @@ export function createRelay({
         if (req.method === 'GET') {
           const asset = path === '/' ? '/index.html' : path
           assert(assets.has(asset), '页面不存在', 404)
-          const content = readFileSync(join(web, asset.slice(1)))
-          res.writeHead(200, { 'Content-Type': types[extname(asset)] })
-          return res.end(content)
+          // Cache just the compiled application shell. Never cache a response containing user data.
+          let file = files.get(asset)
+          if (!file) {
+            const data = readFileSync(join(web, asset.slice(1)))
+            const type = types[extname(asset)]
+            file = { data, type, etag: 'W/"' + digest(data) + '"' }
+            files.set(asset, file)
+          }
+          res.setHeader('Content-Type', file.type)
+          res.setHeader('Cache-Control', 'private, no-cache')
+          res.setHeader('ETag', file.etag)
+          res.setHeader('Vary', 'Accept-Encoding')
+          if (req.headers['if-none-match'] === file.etag) {
+            res.writeHead(304)
+            return res.end()
+          }
+          const gzip =
+            file.data.length > 1000 &&
+            !file.type.startsWith('image/') &&
+            (req.headers['accept-encoding'] || '').split(',').some((v) => v.trim() === 'gzip')
+          if (gzip) {
+            file.gzip ??= gzipSync(file.data, { level: 5 })
+            res.setHeader('Content-Encoding', 'gzip')
+          }
+          return res.end(gzip ? file.gzip : file.data)
         }
         assert(
           req.method === 'POST' && (!req.headers.origin || req.headers.origin === here),

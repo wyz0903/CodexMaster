@@ -12,12 +12,16 @@ class CodexMaster {
     static volatile bool quitting;
     static string url;
     static string dir=AppDomain.CurrentDomain.BaseDirectory;
-    static void Browse(){Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}
+    static void Browse(bool preview=false){
+        Process.Start(new ProcessStartInfo(preview ? url+"?preview" : url){UseShellExecute=true});
+    }
     static void End(){
         quitting=true;
         if(service!=null && !service.HasExited){
-            service.StandardInput.Close();
-            if(!service.WaitForExit(2300)) service.Kill();
+            try{
+                service.StandardInput.Close();
+                if(!service.WaitForExit(2300)) service.Kill();
+            }catch(IOException){}catch(InvalidOperationException){}
         }
     }
     [STAThread]
@@ -40,7 +44,12 @@ class CodexMaster {
                 service=Process.Start(psi);
                 string line;
                 do {line=service.StandardOutput.ReadLine();}while(line!=null&&!line.Contains(url.TrimEnd('/')));
-                if(line==null)throw new Exception("启动失败，请检查端口和数据目录。"+service.StandardError.ReadToEnd());
+                if(line==null){
+                    string error=service.StandardError.ReadToEnd();
+                    throw new Exception(error.Contains("EADDRINUSE")
+                        ?"本机端口 "+port+" 正在使用，请检查转发程序是否已启动。"
+                        :"启动失败，请检查安装包是否解压完整、数据目录是否可用。");
+                }
                 service.BeginErrorReadLine();
                 if(smoke){
                     using(WebClient web=new WebClient()){
@@ -53,10 +62,11 @@ class CodexMaster {
                 Application.EnableVisualStyles();
                 using(var tray=new NotifyIcon()){
                     tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-                    tray.Text="CodexMaster · 双击打开控制台";
+                    tray.Text="CodexMaster "+Application.ProductVersion+" · 双击打开控制台";
                     tray.Visible=true;
                     var menu=new ContextMenuStrip();
                     menu.Items.Add("打开控制台",null,delegate{Browse();});
+                    menu.Items.Add("手机预览（只读）",null,delegate{Browse(true);});
                     menu.Items.Add("打开安装包目录",null,delegate{Process.Start("explorer.exe","\""+dir.TrimEnd('\\')+"\"");});
                     menu.Items.Add(new ToolStripSeparator());
                     menu.Items.Add("退出转发程序",null,delegate{quitting=true;Application.Exit();});
@@ -75,7 +85,7 @@ class CodexMaster {
                 if(!smoke)MessageBox.Show(e.Message,"CodexMaster",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                 else Console.Error.WriteLine(e.Message);
                 return 1;
-            }finally{if(service!=null)End();}
+            }finally{if(service!=null){End();service.Dispose();}}
         }
     }
 }

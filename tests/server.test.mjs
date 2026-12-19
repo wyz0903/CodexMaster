@@ -50,7 +50,19 @@ async function paired(f, write = true) {
   assert.equal(pending.code, check.code)
   assert.ok((await post('/api/check', { id: check.id })).waiting)
   const s = await f.admin('decide', { id: pending.id, approve: true, write })
+  const provisional = s.devices.at(-1)
+  assert(provisional.connecting)
+  assert(
+    !JSON.parse(readFileSync(join(f.home, 'relay.json'), 'utf8')).devices.some(
+      (d) => d.id === provisional.id,
+    ),
+  )
   key = (await post('/api/check', { id: check.id })).key
+  assert(
+    JSON.parse(readFileSync(join(f.home, 'relay.json'), 'utf8')).devices.some(
+      (d) => d.id === provisional.id,
+    ),
+  )
   assert.equal(key.length, 43)
   assert.equal((await post('/api/check', { id: check.id })).status, 410)
   return { post, device: s.devices.at(-1), key }
@@ -297,4 +309,193 @@ test('desktop choice replies become readable history and answer previews, never 
   assert.equal(visible({ ...entry, item: { type: 'agentMessage', id: 'agent', text: raw } }).text, raw)
   assert.equal(await c.enqueue(id, clientId, raw), 'q')
   assert.equal(submitted, raw)
+})
+
+test('a timed-out RPC leaves its worker and unrelated calls alive', async (t) => {
+  const worker = new Codex({
+    exe: process.execPath,
+    args: [
+      '--input-type=module',
+      '-e',
+      `
+      import {createInterface} from 'node:readline'
+      for await (const line of createInterface({input:process.stdin})) {
+        const {method,params,id}=JSON.parse(line)
+        if(id==null || params?.hold) continue
+        console.log(JSON.stringify({id,result:{pid:process.pid}}))
+      }
+    `,
+    ],
+  })
+  t.after(() => worker.stop())
+  const { pid } = await worker.call('thread/read', {})
+  worker.timeoutMs = 120
+  const overdue = assert.rejects(worker.call('thread/read', { hold: true }), (e) => e.code === 'timeout')
+  assert.equal((await worker.call('thread/read', {})).pid, pid)
+  await overdue
+  assert.equal((await worker.call('thread/read', {})).pid, pid)
+})
+
+test('slow cache requests are shared and late failures cannot discard fresh data', async (t) => {
+  const c = new Codex()
+  t.after(() => c.stop())
+  let fail
+  const wait = c.memo(
+    'key',
+    0,
+    () =>
+      new Promise((resolve, reject) => {
+        fail = reject
+      }),
+  )
+  await Promise.resolve()
+  assert.equal(
+    c.memo('key', 0, () => assert.fail('duplicate request')),
+    wait,
+  )
+  c.cache.delete('key')
+  const next = c.memo('key', 10000, async () => 12)
+  fail(Error('old'))
+  await assert.rejects(wait, /old/)
+  assert.equal(await c.memo('key', 10000, () => assert.fail('discarded fresh data')), 12)
+  assert.equal(await next, 12)
+})
+
+test('list concurrency, partial failure, revision and revocation during a read', async (t) => {
+  const f = await fixture()
+  t.after(() => f.relay.close())
+  let peak = 0,
+    active = 0,
+    started,
+    resume
+  f.codex.info = async (id) => ({ id, title: '项目', updated: 10, project: 'Project' })
+  f.codex.page = async (id) => {
+    peak = Math.max(peak, ++active)
+    await new Promise((resolve) => setTimeout(resolve, 12))
+    active--
+    if (id === newId(3)) throw Error('temporary')
+    return { messages: [{ id, text: id, role: 'agent', time: 12 }] }
+  }
+  const { post } = await paired(f)
+  for (let i = 0; i < 12; i++) await f.admin('share', { id: newId(i), on: true })
+  const list = await post('/api/list')
+  assert.equal(peak, 4)
+  assert.equal(list.threads.length, 12)
+  assert.equal(list.threads.filter((t) => t.failed).length, 1)
+  const next = await post('/api/list', { revision: list.revision })
+  assert.equal(next.unchanged, true)
+  assert.equal(next.threads, undefined)
+  const hold = new Promise((ok) => {
+    started = ok
+  })
+  f.codex.page = async (thread) => {
+    if (thread === id) {
+      started()
+      await new Promise((ok) => {
+        resume = ok
+      })
+    }
+    return { messages: [{ id: thread, role: 'user', text: 'Synthetic' }] }
+  }
+  const request = post('/api/list')
+  await hold
+  await f.admin('share', { id, on: false })
+  resume()
+  const filtered = await request
+  assert.equal(filtered.threads.length, 11)
+  assert(!filtered.threads.some((t) => t.id === id))
+  const { revision } = await post('/api/history', { thread: newId(1) })
+  assert.equal((await post('/api/history', { thread: newId(1), revision })).unchanged, true)
+})
+
+test('history overlaps independent queue reads and skips private-only pages', async (t) => {
+  const c = new Codex()
+  t.after(() => c.stop())
+  const started = []
+  let active = 0,
+    peak = 0
+  c.call = async (method, { cursor }) => {
+    peak = Math.max(peak, ++active)
+    started.push(method)
+    await new Promise((done) => setTimeout(done, 12))
+    active--
+    if (method === 'thread/queue/list') return { data: [] }
+    if (!cursor) return { data: [{ item: { type: 'commandExecution', id: 'a' } }], nextCursor: 'next' }
+    return {
+      data: [{ turnId: 'turn', item: { type: 'agentMessage', id: 'message', text: 'answer' } }],
+      nextCursor: 'next',
+    }
+  }
+  const r = await c.history(id)
+  assert.equal(r.messages[0].text, 'answer')
+  assert.equal(r.cursor, null)
+  assert.equal(peak, 2)
+  assert.equal(started.length, 3)
+  assert.deepEqual(r.queue, [])
+  assert.equal((await c.page(id)).messages[0].text, 'answer')
+  assert.equal(started.length, 3)
+})
+
+test('conditional caching is limited to static application assets', async (t) => {
+  const f = await fixture()
+  t.after(() => f.relay.close())
+  const script = await fetch(f.url + '/main.js', { headers: { 'Accept-Encoding': 'gzip' } })
+  assert.equal(script.status, 200)
+  assert.equal(script.headers.get('content-encoding'), 'gzip')
+  const tag = script.headers.get('etag')
+  assert(tag)
+  await script.arrayBuffer()
+  const cached = await fetch(f.url + '/main.js', { headers: { 'If-None-Match': tag } })
+  assert.equal(cached.status, 304)
+  for (const path of ['markdown.js', 'syntax.js', 'chunk.js', 'katex.js', 'math.css']) {
+    const file = await fetch(f.url + '/' + path)
+    assert(file.ok, path)
+    await file.arrayBuffer()
+  }
+  const data = await fetch(f.url + '/api/list', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CM': '1' },
+    body: '{}',
+  })
+  assert.equal(data.headers.get('cache-control'), 'no-store')
+  assert(!data.headers.has('etag'))
+  assert((await data.json()).threads)
+})
+
+test('permission is checked after a slow connection opens and before an enqueue', async (t) => {
+  const client = new Codex()
+  t.after(() => client.stop())
+  let fire = false,
+    grant = true,
+    ready
+  client.connection = () =>
+    new Promise((resolve) => {
+      ready = () =>
+        resolve(() => {
+          fire = true
+        })
+    })
+  const request = client.enqueue(id, randomUUID(), 'fixture', () => grant)
+  grant = false
+  ready()
+  await assert.rejects(request, (err) => err.code === 'restricted')
+  assert(!fire)
+})
+test('abandoned replacement cannot invalidate the current phone', async (t) => {
+  const f = await fixture()
+  t.after(() => f.relay.close())
+  const { post, device } = await paired(f)
+  const { invite } = await f.admin('invite')
+  const token = new URL(invite.url).hash.slice(6).split('.')[0]
+  const check = await post('/api/pair', { token, label: 'replacement' })
+  const { devices } = await f.admin('decide', { id: check.id, approve: true, write: true })
+  assert.equal(devices.length, 2)
+  await f.admin('revoke', { id: devices.at(-1).id })
+  assert.equal((await post('/api/check', { id: check.id })).status, 410)
+  assert.equal((await post('/api/list')).status, 200)
+  const active = (await f.admin('state')).devices
+  assert.deepEqual(
+    active.map((d) => d.id),
+    [device.id],
+  )
 })

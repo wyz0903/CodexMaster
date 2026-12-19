@@ -12,7 +12,7 @@ import android.widget.*;
 import com.google.zxing.*;
 import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.qrcode.QRCodeReader;
-import java.util.*;
+import java.util.List;
 import java.util.concurrent.*;
 
 @SuppressWarnings("deprecation")
@@ -20,7 +20,8 @@ public final class Scan extends Activity implements SurfaceHolder.Callback,Camer
     private Camera camera;
     private SurfaceHolder holder;
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
-    private volatile boolean decoding=false,finished=false;
+    private int width,height;
+    private final QRCodeReader reader=new QRCodeReader();
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private final class Finder extends View {
         private final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -68,33 +69,63 @@ public final class Scan extends Activity implements SurfaceHolder.Callback,Camer
     @Override protected void onPause(){release();super.onPause();}
     @Override protected void onResume(){super.onResume();if(holder.getSurface().isValid())open();}
     @Override protected void onDestroy(){executor.shutdownNow();super.onDestroy();}
-    private void release(){if(camera!=null){camera.setPreviewCallback(null);camera.stopPreview();camera.release();camera=null;}}
+    private void release(){
+        Camera old=camera;camera=null;
+        if(old==null)return;
+        try{old.setPreviewCallbackWithBuffer(null);old.stopPreview();}
+        catch(RuntimeException ignored){}
+        finally{old.release();}
+    }
     private void open(){
-        if(camera!=null)return;
+        if(camera!=null||isFinishing())return;
         try{
             camera=Camera.open();camera.setDisplayOrientation(90);
             Camera.Parameters params=camera.getParameters();
-            if(params.getSupportedFocusModes().contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE))params.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+            List<String> modes=params.getSupportedFocusModes();
+            if(modes!=null&&modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE))
+                params.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
             Camera.Size best=null;
-            for(Camera.Size sz:params.getSupportedPreviewSizes())if(sz.width<=1440&&(best==null||sz.width>best.width))best=sz;
+            for(Camera.Size sz:params.getSupportedPreviewSizes())
+                if(sz.width<=1440&&(best==null||sz.width>best.width))best=sz;
             if(best!=null)params.setPreviewSize(best.width,best.height);
-            camera.setParameters(params);camera.setPreviewDisplay(holder);camera.setPreviewCallback(this);camera.startPreview();
-        }catch(Exception e){Toast.makeText(this,"相机不可用，请改用配对链接",Toast.LENGTH_LONG).show();finish();}
+            params.setPreviewFormat(android.graphics.ImageFormat.NV21);
+            camera.setParameters(params);
+            Camera.Size size=camera.getParameters().getPreviewSize();
+            width=size.width;height=size.height;
+            camera.setPreviewDisplay(holder);
+            camera.addCallbackBuffer(new byte[width*height*3/2]);
+            camera.setPreviewCallbackWithBuffer(this);
+            camera.startPreview();
+        }catch(Exception e){
+            release();
+            Toast.makeText(this,"相机不可用，请改用配对链接",Toast.LENGTH_LONG).show();finish();
+        }
     }
+    // A single reusable NV21 buffer applies back-pressure until decoding finishes.
     public void onPreviewFrame(byte[] data,Camera c){
-        if(decoding||finished||c!=camera||data==null)return;
-        Camera.Size size=c.getParameters().getPreviewSize();
-        int w=size.width,h=size.height;if(data.length<w*h)return;
-        byte[] frame=Arrays.copyOf(data,w*h);
-        decoding=true;
+        if(c!=camera||isFinishing()||executor.isShutdown())return;
+        int w=width,h=height;
+        if(data==null||data.length<w*h){
+            Toast.makeText(this,"无法读取相机画面，请改用配对链接",Toast.LENGTH_LONG).show();finish();return;
+        }
         executor.execute(()->{
+            String code=null;
             try{
-                PlanarYUVLuminanceSource source=new PlanarYUVLuminanceSource(frame,w,h,0,0,w,h,false);
-                String url=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(source))).getText();
-                if(Transport.JOIN.matcher(url).matches()){
-                    finished=true;runOnUiThread(()->{setResult(RESULT_OK,new Intent().putExtra("url",url));finish();});
-                }
-            }catch(Exception ignored){}finally{decoding=false;}
+                PlanarYUVLuminanceSource source=new PlanarYUVLuminanceSource(data,w,h,0,0,w,h,false);
+                String url=reader.decode(new BinaryBitmap(new HybridBinarizer(source))).getText();
+                if(Transport.JOIN.matcher(url).matches())code=url;
+            }catch(Exception ignored){}
+            final String result=code;
+            runOnUiThread(()->{
+                if(c!=camera||isFinishing()||isDestroyed())return;
+                if(result!=null){
+                    setResult(RESULT_OK,new Intent().putExtra("url",result));finish();
+                }else getWindow().getDecorView().postDelayed(()->{
+                    if(c!=camera||isFinishing())return;
+                    try{c.addCallbackBuffer(data);}
+                    catch(RuntimeException e){release();finish();}
+                },65);
+            });
         });
     }
 }
