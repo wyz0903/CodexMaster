@@ -1,0 +1,40 @@
+{
+  "name": "codexmaster",
+  "version": "1.2.1",
+  "description": "Follow and queue messages in Windows Codex conversations from Android over a trusted LAN.",
+  "license": "MIT",
+  "repository": "github:wyz0903/CodexMaster",
+  "homepage": "https://wyz0903.github.io/tools/codexmaster/",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.14"
+  },
+  "scripts": {
+    "start": "node dist/relay.cjs",
+    "build": "node build.mjs",
+    "android": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File android/build.ps1",
+    "test": "node --test tests/*.test.mjs",
+    "verify": "npm run build && npm test && node tests/browser.mjs",
+    "windows": "node windows/build.mjs",
+    "isolated": "node tests/isolated.mjs",
+    "java": "node tests/java.mjs",
+    "package": "npm run build && npm run android && npm run windows"
+  },
+  "dependencies": {
+    "highlight.js": "11.13.0",
+    "katex": "0.19.1",
+    "lucide-preact": "1.94.0",
+    "markdown-it": "15.1.0",
+    "node-forge": "1.4.5",
+    "preact": "11.3.0",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1",
+    "pngjs": "7.0.0",
+    "prettier": "3.10.3"
+  }
+}

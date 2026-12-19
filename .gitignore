@@ -1,0 +1,16 @@
+node_modules/
+.work/
+release/
+.env
+.env.*
+*.p12
+*.pfx
+*.pem
+*.key
+*.secret
+*.keystore
+*.jks
+*.log
+android/out/
+dist/
+dist-*/

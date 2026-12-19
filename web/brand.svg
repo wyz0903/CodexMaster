@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="base" x1=".28" y1="0" x2=".72" y2="1">
+      <stop stop-color="#2c2722"/><stop offset="1" stop-color="#181512"/>
+    </linearGradient>
+    <linearGradient id="ivory" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fdfaf4"/><stop offset="1" stop-color="#f1ebe0"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#c0adff"/><stop offset="1" stop-color="#9177ed"/>
+    </linearGradient>
+  </defs>
+  <path d="M64 8H192C226.72 8 248 29.28 248 64V192C248 226.72 226.72 248 192 248H64C29.28 248 8 226.72 8 192V64C8 29.28 29.28 8 64 8Z" fill="url(#base)"/>
+  <g transform="translate(128,128) scale(1.007) translate(-128,-128)" fill="url(#ivory)">
+    <path d="M118 88L103 103C97 96 90 92 80 92C61 92 50 106 50 127C50 148 61 162 80 162C91 162 98 158 105 150L119 165C110 177 96 183 79 183C47 183 27 160 27 127C27 94 47 71 79 71C96 71 109 77 118 88Z"/>
+    <path fill-rule="evenodd" d="M155 103a39 40 0 1 1 0 80a39 40 0 1 1 0-80M155 122a18 21 0 1 0 0 42a18 21 0 1 0 0-42"/>
+    <circle cx="212" cy="168" r="12" fill="url(#violet)"/>
+  </g>
+</svg>
