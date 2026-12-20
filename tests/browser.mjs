@@ -44,6 +44,12 @@ try {
   await pc.emulateMedia({ colorScheme: 'dark' })
   await pc.locator('html[data-theme=dark]').waitFor()
   await pc.getByLabel('设置', { exact: true }).click()
+  f.codex.usage = async () => ({
+    checked: Date.now(),
+    windows: [{ minutes: 300, remaining: 78, reset: Date.now() + 3600000 }],
+  })
+  await click(pc, '查看额度')
+  await pc.getByText('剩余 78%').waitFor()
   await click(pc, '浅色')
   await pc.reload()
   await pc.locator('html[data-theme=light]').waitFor()
@@ -118,7 +124,10 @@ try {
   await mobile.getByLabel('置顶 优化移动端页面布局', { exact: true }).click()
   await mobile.reload()
   await mobile.locator('.threadRow').first().waitFor()
-  assert.equal(await mobile.locator('.threadRow .title').first().textContent(), '优化移动端页面布局')
+  assert.equal(
+    await mobile.locator('.threadRow .title').first().textContent(),
+    '优化移动端页面布局',
+  )
   await mobile.getByLabel('取消置顶 优化移动端页面布局', { exact: true }).click()
   await mobile.locator('.threadRow').first().getByText('检查登录流程与会话恢复').waitFor()
   await mobile.setViewportSize({ width: 320, height: 680 })
@@ -141,6 +150,12 @@ try {
   assert.equal(await mobile.locator('.threadRow').count(), 1)
   await mobile.getByLabel('清空搜索').click()
   await mobile.getByLabel('设置', { exact: true }).click()
+  await mobile.getByText(/在电脑的设备列表中/).waitFor()
+  await pc.getByRole('checkbox', { name: '查看额度' }).check()
+  await click(mobile, '查看额度')
+  await mobile.getByText('剩余 78%').waitFor()
+  await pc.getByRole('checkbox', { name: '查看额度' }).uncheck()
+  await mobile.getByText('剩余 78%').waitFor({ state: 'detached' })
   await click(mobile, '深色')
   await mobile.getByLabel('会话', { exact: true }).click()
   await mobile.reload()
@@ -256,8 +271,7 @@ try {
   await mobile.locator('.sheet .picker select').nth(1).selectOption('low')
   await click(mobile, '应用设置')
   await mobile.locator('.modelSummary').getByText('demo · 思考强度 低').waitFor()
-  await pc.locator('.device input').first().click()
-  await pc.locator('.device input:not(:checked)').waitFor()
+  await pc.getByRole('checkbox', { name: '允许排队发送' }).uncheck()
   await mobile.locator('.readonly').waitFor()
   await click(pc, '解绑')
   await click(pc, '取消')

@@ -145,7 +145,7 @@ public final class Main extends Activity {
                     catch(Exception e){reply(id,Transport.error("复制失败","copy"));}
                 });return;
             }
-            case "list":case "history":case "send":case "unlink":case "catalog":case "choose":case "models":case "configure":case "new":result=Transport.api(this,action,b);break;
+            case "list":case "history":case "send":case "unlink":case "catalog":case "choose":case "usage":case "models":case "configure":case "new":result=Transport.api(this,action,b);break;
             default:throw new IllegalArgumentException();
         }
         reply(id,result);

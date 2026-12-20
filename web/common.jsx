@@ -1,7 +1,80 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { X, Search, Check, Copy, Monitor, Sun, Moon, AlertCircle } from 'lucide-preact'
-import { copy } from './api'
+import { api, copy, time } from './api'
 export { version } from '../package.json'
+function duration(m) {
+  if (!m) return '当前周期'
+  if (m === 10080) return '每周'
+  if (m % 1440 === 0) return m / 1440 + ' 天'
+  if (m % 60 === 0) return m / 60 + ' 小时'
+  return m + ' 分钟'
+}
+export function Usage({ allowed }) {
+  const [result, set] = useState(null)
+  const [error, fail] = useState('')
+  const [busy, wait] = useState(false)
+  async function read() {
+    wait(true)
+    fail('')
+    try {
+      set(await api('usage'))
+    } catch {
+      set(null)
+      fail('暂时无法读取额度，请检查电脑端版本、授权和登录状态。')
+    } finally {
+      wait(false)
+    }
+  }
+  return (
+    <section class="quota" aria-label="Codex 额度">
+      <div class="row">
+        <b class="grow">Codex 额度</b>
+        {allowed && (
+          <button class="action" disabled={busy} onClick={read}>
+            {busy ? '读取中…' : result ? '刷新额度' : '查看额度'}
+          </button>
+        )}
+      </div>
+      {!allowed ? (
+        <small>在电脑的设备列表中为此手机开启「查看额度」。</small>
+      ) : (
+        <div aria-live="polite">
+          {error && <small>{error}</small>}
+          {result && (
+            <>
+              {result.windows.map(({ minutes, remaining, reset }, i) => (
+                <div key={i} class="quotaWindow">
+                  <div class="row">
+                    <span class="grow">{duration(minutes)}</span>
+                    <b>剩余 {remaining}%</b>
+                  </div>
+                  <progress
+                    value={remaining}
+                    max="100"
+                    aria-label={duration(minutes) + '剩余额度'}
+                  />
+                  {reset && (
+                    <small>
+                      {new Date(reset).toLocaleString('zh-CN', {
+                        month: 'numeric',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hourCycle: 'h23',
+                      })}{' '}
+                      重置
+                    </small>
+                  )}
+                </div>
+              ))}
+              <small>{time(result.checked)} 更新 · 电脑默认账户</small>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
 export function Logo({ small = false }) {
   return (
     <div class={'logo ' + (small ? 'sm' : '')}>
@@ -76,7 +149,12 @@ export function Theme({ compact = false }) {
       next = modes[(idx + 1) % 3]
     const title = '外观 · ' + label + '，切换到' + next[1]
     return (
-      <button class="icon" onClick={() => window.changeTheme(next[0])} aria-label={title} title={title}>
+      <button
+        class="icon"
+        onClick={() => window.changeTheme(next[0])}
+        aria-label={title}
+        title={title}
+      >
         <Icon size={17} />
       </button>
     )

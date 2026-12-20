@@ -12,7 +12,7 @@ import java.util.regex.*;
 final class Transport {
     static final Pattern JOIN=Pattern.compile("^https://((?:\\d{1,3}\\.){3}\\d{1,3}):(\\d{1,5})/#join=([A-Za-z0-9_-]{43})\\.([a-f0-9]{64})$");
     private static final Pattern HASH=Pattern.compile("[a-f0-9]{64}");
-    private static final Pattern METHOD=Pattern.compile("pair|check|list|history|send|unlink|catalog|choose|models|configure|new");
+    private static final Pattern METHOD=Pattern.compile("pair|check|list|history|send|unlink|catalog|choose|usage|models|configure|new");
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("cm",Context.MODE_PRIVATE);}
     static JSONObject error(String message,String code){
         try{return new JSONObject().put("error",message).put("code",code);}

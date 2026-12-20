@@ -12,7 +12,17 @@ import {
   ChevronRight,
 } from 'lucide-preact'
 import { api, time, fold as normalize } from './api'
-import { version, Logo, ErrorBox, SearchBar, CopyButton, Theme, Disconnect, usePoll } from './common'
+import {
+  Usage,
+  version,
+  Logo,
+  ErrorBox,
+  SearchBar,
+  CopyButton,
+  Theme,
+  Disconnect,
+  usePoll,
+} from './common'
 const manage = (path, data) => api('manage/' + path, data)
 
 function PairRequest({ d, act }) {
@@ -239,12 +249,20 @@ export function Admin() {
   async function more() {
     try {
       progress(true)
-      const data = await manage('catalog', { query: query.trim(), cursor: catalog.cursor })
+      const data = await manage('catalog', {
+        query: query.trim(),
+        cursor: catalog.cursor,
+      })
       if (activeQuery.current !== query) return
       items((old) =>
         old.query !== query
           ? old
-          : { ...data, threads: [...old.threads, ...data.threads], expanded: true, query },
+          : {
+              ...data,
+              threads: [...old.threads, ...data.threads],
+              expanded: true,
+              query,
+            },
       )
     } catch (e) {
       setLoadError(e.message)
@@ -284,7 +302,9 @@ export function Admin() {
     const matches = (t) => normalize(t.project + ' ' + t.title).includes(term)
     if (tab === 'shared') return [...selected.values()].filter(matches)
     const local = catalog.query === '' ? catalog.threads : loaded.current
-    return term ? [...local.filter(matches), ...(catalog.query === query ? catalog.threads : [])] : local
+    return term
+      ? [...local.filter(matches), ...(catalog.query === query ? catalog.threads : [])]
+      : local
   }, [tab, term, query, catalog, selected])
   if (catalog.query === '') loaded.current = catalog.threads
   if (!s)
@@ -445,7 +465,8 @@ export function Admin() {
               <div class="center">
                 <img class="qr" src={s.invite.image} alt="一次性配对二维码" />
                 <div class="timer">
-                  用手机扫码 · {Math.max(0, Math.ceil((s.invite.expires - Date.now()) / 1000))} 秒后失效
+                  用手机扫码 · {Math.max(0, Math.ceil((s.invite.expires - Date.now()) / 1000))}{' '}
+                  秒后失效
                 </div>
                 <div class="row middle">
                   <CopyButton text={s.invite.url} label="复制配对链接" />
@@ -502,6 +523,15 @@ export function Admin() {
                   ? '可浏览所有本机会话 · 已自选 ' + d.extraCount + ' 个'
                   : '开启后可浏览全部本机会话，新建还需发送权限。'}
               </small>
+              <label class="row">
+                <input
+                  type="checkbox"
+                  checked={!!d.usage}
+                  disabled={busy}
+                  onChange={(e) => act('permission', { id: d.id, usage: e.target.checked })}
+                />
+                查看额度
+              </label>
               <button class="action red" onClick={() => setRemove(d)}>
                 解绑
               </button>
@@ -520,7 +550,10 @@ export function Admin() {
         />
       )}
       {settings && (
-        <Preferences close={() => options(false)} {...{ s, net, choose, busy, act, current, error }} />
+        <Preferences
+          close={() => options(false)}
+          {...{ s, net, choose, busy, act, current, error }}
+        />
       )}
     </div>
   )
@@ -541,6 +574,7 @@ function Preferences({ close, s, net, choose, busy, act, current, error }) {
       </div>
       <b>外观主题</b>
       <Theme />
+      <Usage allowed />
       <label for="settingsNet">
         <b>局域网接口</b>
       </label>

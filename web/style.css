@@ -23,8 +23,8 @@
   --success: #268160;
   --inverse: #fff;
   --sans:
-    'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei',
-    sans-serif;
+    'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI',
+    'Microsoft YaHei', sans-serif;
   --mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Microsoft YaHei UI', monospace;
   --ease: 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -297,6 +297,26 @@ input[type='checkbox'] {
   to {
     transform: rotate(360deg);
   }
+}
+
+.quota {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 14px;
+}
+.quotaWindow {
+  margin: 12px 0;
+  font-variant-numeric: tabular-nums;
+}
+.quota progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 6px 0;
+  accent-color: var(--accent);
+}
+.quota small {
+  color: var(--ink-muted);
 }
 .notice {
   display: flex;

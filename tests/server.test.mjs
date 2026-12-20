@@ -124,7 +124,11 @@ test('exact text, no shell, no duplicates across requests and restarts', async (
   t.after(() => f.relay.close())
   let { post, key } = await paired(f)
   await f.admin('share', { id, on: true })
-  const payload = { id: randomUUID(), text: '中文 👩🏽‍💻 \n "quotes" $env:HOME >& \n\n', thread: id }
+  const payload = {
+    id: randomUUID(),
+    text: '中文 👩🏽‍💻 \n "quotes" $env:HOME >& \n\n',
+    thread: id,
+  }
   const rs = await Promise.all([post('/api/send', payload), post('/api/send', payload)])
   assert.equal(rs[0].state, 'queued')
   assert.equal(f.codex.pending.length, 1)
@@ -137,7 +141,9 @@ test('exact text, no shell, no duplicates across requests and restarts', async (
   f = await fixture(f.codex, f.home)
   const r = await paired(f)
   assert.equal((await r.post('/api/send', payload)).status, 409)
-  const resumed = await r.post('/api/send', payload, { Authorization: 'Bearer ' + key })
+  const resumed = await r.post('/api/send', payload, {
+    Authorization: 'Bearer ' + key,
+  })
   assert.equal(resumed.qid, rs[0].qid)
   assert.equal(f.codex.pending.length, 1)
 })
@@ -161,7 +167,13 @@ test('phone selection is private, separately granted, and revocable', async (t) 
   const { post, device } = await paired(f)
   const other = await paired(f)
   const select = { thread: id, on: true }
-  const launch = { base: id, text: '独立任务', model: 'demo', effort: 'high', id: randomUUID() }
+  const launch = {
+    base: id,
+    text: '独立任务',
+    model: 'demo',
+    effort: 'high',
+    id: randomUUID(),
+  }
   for (const [action, params] of [
     ['catalog', {}],
     ['choose', select],
@@ -184,7 +196,8 @@ test('phone selection is private, separately granted, and revocable', async (t) 
     actual++
     return create(...args)
   }
-  for (let n = 0; n < 2; n++) assert.equal((await post('/api/new', launch)).thread.title, '独立任务')
+  for (let n = 0; n < 2; n++)
+    assert.equal((await post('/api/new', launch)).thread.title, '独立任务')
   assert.equal(actual, 1)
   assert.equal((await post('/api/list')).threads.length, 2)
   assert.equal((await other.post('/api/list')).threads.length, 0)
@@ -251,7 +264,8 @@ test('desktop choice replies become readable history and answer previews, never 
     '<send_user_message_question_reply>\r\n' +
     JSON.stringify(items) +
     '\r\n</send_user_message_question_reply>'
-  const text = '问　确认保留这四个会话？\n答　是，保留 😎\n\n问　还有补充吗？\n答　保留换行\n和 "引号"'
+  const text =
+    '问　确认保留这四个会话？\n答　是，保留 😎\n\n问　还有补充吗？\n答　保留换行\n和 "引号"'
   const entry = {
     turnId: 'turn',
     startedAtMs: 123,
@@ -271,7 +285,9 @@ test('desktop choice replies become readable history and answer previews, never 
     if (method === 'thread/read') return { thread: { id, name: '示例', updatedAt: 1 } }
     if (method === 'thread/items/list') return { data: [entry] }
     if (method === 'thread/queue/list')
-      return { data: [{ id: 'q', clientUserMessageId: clientId, input: entry.item.content }] }
+      return {
+        data: [{ id: 'q', clientUserMessageId: clientId, input: entry.item.content }],
+      }
     if (method === 'thread/queue/add') {
       submitted = p.input[0].text
       return { queuedSubmission: { ...p, id: 'q' } }
@@ -303,10 +319,19 @@ test('desktop choice replies become readable history and answer previews, never 
     raw.replace('request_user_input_async', 'other'),
     raw.replace('[{', '[{!'),
   ]) {
-    const msg = visible({ ...entry, item: { ...entry.item, content: [{ type: 'text', text: sample }] } })
+    const msg = visible({
+      ...entry,
+      item: { ...entry.item, content: [{ type: 'text', text: sample }] },
+    })
     assert.equal(msg.text, sample)
   }
-  assert.equal(visible({ ...entry, item: { type: 'agentMessage', id: 'agent', text: raw } }).text, raw)
+  assert.equal(
+    visible({
+      ...entry,
+      item: { type: 'agentMessage', id: 'agent', text: raw },
+    }).text,
+    raw,
+  )
   assert.equal(await c.enqueue(id, clientId, raw), 'q')
   assert.equal(submitted, raw)
 })
@@ -330,7 +355,10 @@ test('a timed-out RPC leaves its worker and unrelated calls alive', async (t) =>
   t.after(() => worker.stop())
   const { pid } = await worker.call('thread/read', {})
   worker.timeoutMs = 120
-  const overdue = assert.rejects(worker.call('thread/read', { hold: true }), (e) => e.code === 'timeout')
+  const overdue = assert.rejects(
+    worker.call('thread/read', { hold: true }),
+    (e) => e.code === 'timeout',
+  )
   assert.equal((await worker.call('thread/read', {})).pid, pid)
   await overdue
   assert.equal((await worker.call('thread/read', {})).pid, pid)
@@ -368,7 +396,12 @@ test('list concurrency, partial failure, revision and revocation during a read',
     active = 0,
     started,
     resume
-  f.codex.info = async (id) => ({ id, title: '项目', updated: 10, project: 'Project' })
+  f.codex.info = async (id) => ({
+    id,
+    title: '项目',
+    updated: 10,
+    project: 'Project',
+  })
   f.codex.page = async (id) => {
     peak = Math.max(peak, ++active)
     await new Promise((resolve) => setTimeout(resolve, 12))
@@ -420,9 +453,18 @@ test('history overlaps independent queue reads and skips private-only pages', as
     await new Promise((done) => setTimeout(done, 12))
     active--
     if (method === 'thread/queue/list') return { data: [] }
-    if (!cursor) return { data: [{ item: { type: 'commandExecution', id: 'a' } }], nextCursor: 'next' }
+    if (!cursor)
+      return {
+        data: [{ item: { type: 'commandExecution', id: 'a' } }],
+        nextCursor: 'next',
+      }
     return {
-      data: [{ turnId: 'turn', item: { type: 'agentMessage', id: 'message', text: 'answer' } }],
+      data: [
+        {
+          turnId: 'turn',
+          item: { type: 'agentMessage', id: 'message', text: 'answer' },
+        },
+      ],
       nextCursor: 'next',
     }
   }
@@ -439,13 +481,17 @@ test('history overlaps independent queue reads and skips private-only pages', as
 test('conditional caching is limited to static application assets', async (t) => {
   const f = await fixture()
   t.after(() => f.relay.close())
-  const script = await fetch(f.url + '/main.js', { headers: { 'Accept-Encoding': 'gzip' } })
+  const script = await fetch(f.url + '/main.js', {
+    headers: { 'Accept-Encoding': 'gzip' },
+  })
   assert.equal(script.status, 200)
   assert.equal(script.headers.get('content-encoding'), 'gzip')
   const tag = script.headers.get('etag')
   assert(tag)
   await script.arrayBuffer()
-  const cached = await fetch(f.url + '/main.js', { headers: { 'If-None-Match': tag } })
+  const cached = await fetch(f.url + '/main.js', {
+    headers: { 'If-None-Match': tag },
+  })
   assert.equal(cached.status, 304)
   for (const path of ['markdown.js', 'syntax.js', 'chunk.js', 'katex.js', 'math.css']) {
     const file = await fetch(f.url + '/' + path)
@@ -488,7 +534,11 @@ test('abandoned replacement cannot invalidate the current phone', async (t) => {
   const { invite } = await f.admin('invite')
   const token = new URL(invite.url).hash.slice(6).split('.')[0]
   const check = await post('/api/pair', { token, label: 'replacement' })
-  const { devices } = await f.admin('decide', { id: check.id, approve: true, write: true })
+  const { devices } = await f.admin('decide', {
+    id: check.id,
+    approve: true,
+    write: true,
+  })
   assert.equal(devices.length, 2)
   await f.admin('revoke', { id: devices.at(-1).id })
   assert.equal((await post('/api/check', { id: check.id })).status, 410)
@@ -498,4 +548,60 @@ test('abandoned replacement cannot invalidate the current phone', async (t) => {
     active.map((d) => d.id),
     [device.id],
   )
+})
+
+test('usage exposes only validated windows and shares pending reads', async () => {
+  const c = new Codex()
+  let calls = 0
+  c.call = async (method, params) => {
+    calls++
+    assert.equal(method, 'account/rateLimits/read')
+    assert.equal(params.excludeResetCreditDetails, true)
+    return {
+      accountId: 'private',
+      rateLimitsByLimitId: {
+        codex: {
+          credits: { balance: 'private' },
+          primary: {
+            usedPercent: 27,
+            windowDurationMins: 300,
+            resetsAt: 1888888888,
+          },
+          secondary: { usedPercent: 102, resetsAt: 'private' },
+        },
+      },
+    }
+  }
+  const [a, b] = await Promise.all([c.usage(), c.usage()])
+  assert.equal(calls, 1)
+  assert.equal(a, b)
+  assert.deepEqual(a, {
+    windows: [
+      { remaining: 73, minutes: 300, reset: 1888888888000 },
+      { remaining: 0, minutes: null, reset: null },
+    ],
+    checked: a.checked,
+  })
+  const old = new Codex()
+  old.call = async () => ({
+    rateLimits: { primary: { usedPercent: 'private' } },
+  })
+  await assert.rejects(old.usage(), /无法读取额度/)
+})
+test('usage requires explicit device permission even while requests are pending', async (t) => {
+  const f = await fixture()
+  t.after(() => f.relay.close())
+  const {
+    post,
+    device: { id },
+  } = await paired(f, false)
+  assert.equal((await post('/api/usage')).status, 403)
+  await f.admin('permission', { id, usage: true })
+  f.codex.usage = async () => ({ windows: [] })
+  assert.equal((await post('/api/usage')).status, 200)
+  f.codex.usage = async () => {
+    await f.admin('permission', { id, usage: false })
+    return { windows: [] }
+  }
+  assert.equal((await post('/api/usage')).status, 403)
 })

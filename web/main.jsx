@@ -29,7 +29,17 @@ import {
   QrCode,
 } from 'lucide-preact'
 import { local, native, bridge, api, time, forget, copy, fold } from './api'
-import { version, Logo, SearchBar, CopyButton, ErrorBox, Theme, Disconnect, usePoll } from './common'
+import {
+  Usage,
+  version,
+  Logo,
+  SearchBar,
+  CopyButton,
+  ErrorBox,
+  Theme,
+  Disconnect,
+  usePoll,
+} from './common'
 import { Admin } from './admin'
 import './style.css'
 
@@ -80,7 +90,10 @@ function Pair({ done, reason, cancel }) {
         const u = new URL(value)
         if (u.origin !== location.origin || !u.hash.startsWith('#join='))
           throw new Error('请打开电脑生成的当前配对链接。')
-        result = await api('pair', { token: u.hash.slice(6).split('.')[0], label: '手机浏览器' })
+        result = await api('pair', {
+          token: u.hash.slice(6).split('.')[0],
+          label: '手机浏览器',
+        })
       }
       set(result)
     } catch (e) {
@@ -219,7 +232,11 @@ function Find({ rows, older, close, scroll }) {
       const word = term.trim().toLowerCase()
       for (let node; word && ranges.length < 128 && (node = walker.nextNode());) {
         const value = node.data.toLowerCase()
-        for (let i = 0; ranges.length < 128 && (i = value.indexOf(word, i)) >= 0; i += word.length) {
+        for (
+          let i = 0;
+          ranges.length < 128 && (i = value.indexOf(word, i)) >= 0;
+          i += word.length
+        ) {
           if (i + word.length > node.length) break
           const r = new Range()
           r.setStart(node, i)
@@ -260,10 +277,20 @@ function Find({ rows, older, close, scroll }) {
           focus
           hint="查找已载入的消息"
         />
-        <button class="icon" onClick={() => step(-1)} disabled={hits.length < 2} aria-label="上一条匹配">
+        <button
+          class="icon"
+          onClick={() => step(-1)}
+          disabled={hits.length < 2}
+          aria-label="上一条匹配"
+        >
           <ArrowUp size={17} />
         </button>
-        <button class="icon" onClick={() => step(1)} disabled={hits.length < 2} aria-label="下一条匹配">
+        <button
+          class="icon"
+          onClick={() => step(1)}
+          disabled={hits.length < 2}
+          aria-label="下一条匹配"
+        >
           <ArrowDown size={17} />
         </button>
       </div>
@@ -411,7 +438,10 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
   const refresh = usePoll(
     async (off) => {
       try {
-        const data = await api('history', { thread: t.id, revision: revision.current })
+        const data = await api('history', {
+          thread: t.id,
+          revision: revision.current,
+        })
         if (off()) return
         if (data.unchanged) {
           err('')
@@ -546,7 +576,9 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
             <span>正在读取更早的消息…</span>
           ) : null}
         </div>
-        {!rows.length && !error && <div class="empty">{loading ? '正在同步消息…' : '暂无文本消息'}</div>}
+        {!rows.length && !error && (
+          <div class="empty">{loading ? '正在同步消息…' : '暂无文本消息'}</div>
+        )}
         {rows.map((m) => (
           <Message key={m.id} m={m} />
         ))}
@@ -594,7 +626,11 @@ function Chat({ t, back, invalid, canWrite, repair, draft }) {
               }}
               onInput={(e) => {
                 const value = e.currentTarget.value
-                if (value) draft.current.set(t.id, { text: value, payload: sent.current })
+                if (value)
+                  draft.current.set(t.id, {
+                    text: value,
+                    payload: sent.current,
+                  })
                 else draft.current.delete(t.id)
                 input(value)
               }}
@@ -640,7 +676,9 @@ function Mobile() {
     if (!next.delete(id)) next.add(id)
     remember(next)
   }
-  const [ready, change] = useState(preview || (!native && !!localStorage.getItem('cm.key') && !savedUrl))
+  const [ready, change] = useState(
+    preview || (!native && !!localStorage.getItem('cm.key') && !savedUrl),
+  )
   const [init, loading] = useState(native),
     [list, update] = useState([]),
     [write, setWrite] = useState(false),
@@ -654,6 +692,7 @@ function Mobile() {
   const [watch, tracking] = useState(false),
     [removing, remove] = useState(false)
   const [more, actions] = useState(false),
+    [usage, setUsage] = useState(false),
     [extended, extend] = useState(false),
     [pairing, repair] = useState(false),
     [searching, find] = useState(false)
@@ -678,6 +717,7 @@ function Mobile() {
     select(null)
     label('')
     extend(false)
+    setUsage(false)
     setWrite(false)
     open('chats')
     actions(false)
@@ -732,6 +772,7 @@ function Mobile() {
     change(false)
     repair(false)
     extend(false)
+    setUsage(false)
     actions(false)
     find(false)
     select(null)
@@ -762,6 +803,7 @@ function Mobile() {
         label(r.name)
         setWrite(r.write)
         extend(!!r.extend)
+        setUsage(!!r.usage)
         update(r.threads)
         err('')
       } catch (e) {
@@ -984,6 +1026,7 @@ function Mobile() {
               <b class="grow">外观主题</b>
               <Theme />
             </div>
+            <Usage key={String(usage)} allowed={usage} />
             {native && (
               <button class="setting" role="switch" aria-checked={watch} onClick={notify}>
                 <Bell size={19} />

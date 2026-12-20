@@ -8,6 +8,10 @@ CodexMaster 是独立开发的开源工具，与 OpenAI 无隶属关系。仅在
 
 <a href="https://wyz0903.github.io/tools/codexmaster/"><img src="https://wyz0903.github.io/previews/codexmaster/desktop.webp" width="73%" alt="电脑按项目选择要共享的会话"> <img src="https://wyz0903.github.io/previews/codexmaster/phone.webp" width="23%" alt="手机会话与未读筛选"></a>
 
+## 查看额度
+
+打开电脑端设置，点击「查看额度」，按时间窗口查看剩余比例和本地重置时间。数据来自本机 Codex 默认账户，缓存 30 秒，实际可用性以服务端为准。若需要在手机上查看，请先在电脑的设备列表中单独为该手机勾选「查看额度」。默认关闭，手机不会收到账号标识、套餐或余额。
+
 ## 下载与安装
 
 首次使用请在 Windows x64 电脑下载并完整解压 `CodexMaster-<版本>-Windows-Android.zip`，其中已包含手机安装包。手机也可以直接下载同一版本的 `CodexMaster-<版本>-android.apk`。单独安装 APK 仍需配合电脑端使用。

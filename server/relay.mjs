@@ -22,12 +22,15 @@ export const interfaces = () =>
         .filter((r) => r.family === 'IPv4' && !r.internal && privateIp(r.address))
         .map((r) => ({ name, ip: r.address, mask: r.netmask })),
     )
-    .sort((a, b) => Number(/wi-?fi|wlan|无线/i.test(b.name)) - Number(/wi-?fi|wlan|无线/i.test(a.name)))
+    .sort(
+      (a, b) => Number(/wi-?fi|wlan|无线/i.test(b.name)) - Number(/wi-?fi|wlan|无线/i.test(a.name)),
+    )
 function sameSubnet(a, b, mask) {
   const x = a.split('.'),
     y = b.split('.')
   return (
-    (privateIp(a) || a === '127.0.0.1') && mask.split('.').every((m, i) => (x[i] & m) === (y[i] & m))
+    (privateIp(a) || a === '127.0.0.1') &&
+    mask.split('.').every((m, i) => (x[i] & m) === (y[i] & m))
   )
 }
 function load(file, fallback) {
@@ -70,7 +73,10 @@ async function certificate(home, ip) {
     { name: 'subjectAltName', altNames: [{ type: 7, ip }] },
   ])
   cert.sign(privateKey, md.sha256.create())
-  const info = { cert: pki.certificateToPem(cert), key: pki.privateKeyToPem(privateKey) }
+  const info = {
+    cert: pki.certificateToPem(cert),
+    key: pki.privateKeyToPem(privateKey),
+  }
   save(file, info)
   return info
 }
@@ -170,7 +176,8 @@ export function createRelay({
   function limit(key, n) {
     const now = Date.now()
     if (rates.size > 4096) rates.clear()
-    if (!rates.has(key) || rates.get(key).until < now) rates.set(key, { until: now + 60000, count: 0 })
+    if (!rates.has(key) || rates.get(key).until < now)
+      rates.set(key, { until: now + 60000, count: 0 })
     assert(++rates.get(key).count <= n, '请求太频繁，请稍后再试。', 429)
   }
   let beacon,
@@ -208,7 +215,8 @@ export function createRelay({
     const exact = candidates.find((n) => n.ip === ip && (!db.adapter || db.adapter === n.name))
     if (lan && exact && exact.mask === network.mask) return
     const next =
-      exact || (db.discover !== false && db.adapter && candidates.find((n) => n.name === db.adapter))
+      exact ||
+      (db.discover !== false && db.adapter && candidates.find((n) => n.name === db.adapter))
     if (!next) {
       if (lan) stopLan()
       return
@@ -252,7 +260,12 @@ export function createRelay({
         const cert = new X509Certificate(keys.cert)
         assert(cert.checkIP(ip), '证书没有包含所选的 IP 地址。')
         const next = httpsServer(
-          { ...keys, minVersion: 'TLSv1.2', requestTimeout: 12000, headersTimeout: 10000 },
+          {
+            ...keys,
+            minVersion: 'TLSv1.2',
+            requestTimeout: 12000,
+            headersTimeout: 10000,
+          },
           handler(false),
         )
         const actual = await listen(next, lanPort, ip)
@@ -287,7 +300,8 @@ export function createRelay({
   function removeDevice(id) {
     db.devices = db.devices.filter((d) => d.id !== id)
     lastSeen.delete(id)
-    for (const [token, c] of clients) if (c.device?.id === id || c.replace === id) clients.delete(token)
+    for (const [token, c] of clients)
+      if (c.device?.id === id || c.replace === id) clients.delete(token)
     commit()
   }
   function settings() {
@@ -306,13 +320,14 @@ export function createRelay({
       pending: [...clients]
         .filter(([, c]) => !c.answer)
         .map(([id, { label, code, ip }]) => ({ id, label, code, ip })),
-      devices: devices().map(({ id, label, created, write, extend, extra, connecting }) => ({
+      devices: devices().map(({ id, label, created, write, extend, usage, extra, connecting }) => ({
         connecting: !!connecting,
         id,
         label,
         created,
         write,
         extend: !!extend,
+        usage: usage === true,
         extraCount: extend ? (extra || []).length : 0,
         last: lastSeen.get(id) || 0,
         online: !!origin && (lastSeen.get(id) || 0) > Date.now() - 20000,
@@ -378,6 +393,7 @@ export function createRelay({
     } else if (action === 'permission') {
       const d = devices().find((d) => d.id === p.id)
       assert(d, '找不到设备。')
+      if (typeof p.usage === 'boolean') d.usage = p.usage
       if (typeof p.write === 'boolean') d.write = p.write
       if (typeof p.extend === 'boolean') {
         d.extend = p.extend
@@ -413,7 +429,13 @@ export function createRelay({
         .replace(/[\p{C}]/gu, '')
         .slice(0, 28)
       const replace = key ? db.devices.find((d) => d.hash === digest(key))?.id : null
-      clients.set(id, { ip: addr, label, code, replace, expires: Date.now() + 120000 })
+      clients.set(id, {
+        ip: addr,
+        label,
+        code,
+        replace,
+        expires: Date.now() + 120000,
+      })
       return { id, code, name }
     }
     if (action === 'check' && !preview) {
@@ -438,10 +460,25 @@ export function createRelay({
       return c.answer || { waiting: true }
     }
     const keyHash = preview ? null : digest(key)
-    const dev = preview ? { id: 'preview', write: false } : db.devices.find((d) => d.hash === keyHash)
+    const dev = preview
+      ? { id: 'preview', write: false }
+      : db.devices.find((d) => d.hash === keyHash)
     assert(dev, '此设备尚未配对或授权已撤销。', 401, 'unauthorized')
     lastSeen.set(dev.id, Date.now())
     const current = () => preview || db.devices.includes(dev)
+    if (action === 'usage') {
+      const check = () =>
+        assert(
+          preview || (current() && dev.usage === true),
+          '请在电脑上为此设备开启「查看额度」。',
+          403,
+          'restricted',
+        )
+      check()
+      const result = await codex.usage()
+      check()
+      return result
+    }
     const has = (id) =>
       current() && (db.threads.some((t) => t.id === id) || extras(dev).some((t) => t.id === id))
     const extended = () =>
@@ -511,7 +548,9 @@ export function createRelay({
       extended()
       const canStart = () =>
         current() && dev.extend && dev.write && has(p.base) && available(dev).length < 12
-      assert(uuid.test(p.id) && typeof p.text === 'string' && p.text.trim() && p.text.length <= 50000)
+      assert(
+        uuid.test(p.id) && typeof p.text === 'string' && p.text.trim() && p.text.length <= 50000,
+      )
       assert(dev.write && has(p.base), '没有在该项目新建会话的权限。', 403)
       const fingerprint = digest(JSON.stringify(['new', dev.id, p.base, p.model, p.effort, p.text]))
       const old = db.sent[p.id]
@@ -572,13 +611,16 @@ export function createRelay({
         publicPin,
         write: dev.write,
         extend: !!dev.extend,
+        usage: preview || dev.usage === true,
         threads: threads
           .filter((t) => has(t.id))
           .map((t) => ({ ...t, personal: !shared.has(t.id) }))
           .sort((a, b) => b.updated - a.updated),
       }
       const revision = digest(JSON.stringify(result))
-      return revision === p.revision ? { unchanged: true, revision, publicPin } : { ...result, revision }
+      return revision === p.revision
+        ? { unchanged: true, revision, publicPin }
+        : { ...result, revision }
     }
     if (action === 'unlink') {
       removeDevice(dev.id)
@@ -596,7 +638,10 @@ export function createRelay({
     if (action === 'send') {
       assert(dev.write, '电脑未授予此设备发送权限。', 403, 'readonly')
       assert(
-        typeof p.text === 'string' && p.text.trim().length && p.text.length <= 50000 && uuid.test(p.id),
+        typeof p.text === 'string' &&
+          p.text.trim().length &&
+          p.text.length <= 50000 &&
+          uuid.test(p.id),
         '消息为空、过长或格式无效。',
       )
       const fingerprint = digest(JSON.stringify([dev.id, p.thread, p.text]))
@@ -624,7 +669,9 @@ export function createRelay({
   function handler(isLocal) {
     return async (req, res) => {
       const json = (status, value) => {
-        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.writeHead(status, {
+          'Content-Type': 'application/json; charset=utf-8',
+        })
         res.end(JSON.stringify(value))
       }
       try {
@@ -681,7 +728,8 @@ export function createRelay({
         )
         const data = await bodyOf(req)
         const key = (req.headers.authorization || '').replace(/^Bearer /, '')
-        if (isLocal && path.startsWith('/manage/')) return json(200, await manage(path.slice(8), data))
+        if (isLocal && path.startsWith('/manage/'))
+          return json(200, await manage(path.slice(8), data))
         assert(path.startsWith('/api/'), '接口不存在', 404)
         const result = await device(path.slice(5), data, key, addr, isLocal)
         if (!isLocal && key)

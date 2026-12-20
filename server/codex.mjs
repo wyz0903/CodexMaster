@@ -11,6 +11,7 @@ export class Fault extends Error {
   }
 }
 const allowed = new Set([
+  'account/rateLimits/read',
   'model/list',
   'thread/list',
   'thread/read',
@@ -87,7 +88,12 @@ export class Codex {
           // This headless client never grants requests on behalf of a user.
           const response = /\/(commandExecution|fileChange)\/requestApproval$/.test(msg.method)
             ? { result: { decision: 'decline' } }
-            : { error: { code: -32601, message: 'Interactive request unavailable' } }
+            : {
+                error: {
+                  code: -32601,
+                  message: 'Interactive request unavailable',
+                },
+              }
           child.stdin.write(JSON.stringify({ id: msg.id, ...response }) + '\n')
         }
         return
@@ -129,7 +135,11 @@ export class Codex {
         write(method, params, id)
       })
     this.ready = rpc('initialize', {
-      clientInfo: { name: 'codexmaster', title: 'CodexMaster', version: pkg.version },
+      clientInfo: {
+        name: 'codexmaster',
+        title: 'CodexMaster',
+        version: pkg.version,
+      },
       capabilities: { experimentalApi: true },
     })
       .then(() => {
@@ -178,9 +188,36 @@ export class Codex {
     this.cache.set(key, record)
     return record.value
   }
+  async usage() {
+    return this.memo('usage', 30000, async () => {
+      try {
+        const response = await this.call('account/rateLimits/read', {
+          excludeResetCreditDetails: true,
+        })
+        const limits = response.rateLimitsByLimitId?.codex ?? response.rateLimits
+        const windows = [limits?.primary, limits?.secondary]
+          .filter((w) => Number.isFinite(w?.usedPercent) && w.usedPercent >= 0)
+          .map(({ usedPercent, windowDurationMins: minutes, resetsAt }) => ({
+            remaining: Math.max(0, 100 - Math.ceil(usedPercent)),
+            minutes: Number.isSafeInteger(minutes) && minutes > 0 ? minutes : null,
+            reset:
+              Number.isSafeInteger(resetsAt) && resetsAt > 0 && resetsAt < 8640000000000
+                ? resetsAt * 1000
+                : null,
+          }))
+        if (windows.length) return { windows, checked: Date.now() }
+      } catch {
+        // Do not forward provider or account details.
+      }
+      throw new Fault('当前无法读取额度，请在电脑上检查 Codex 登录状态或稍后再试。')
+    })
+  }
   async models() {
     return this.memo('models', 60000, async () => {
-      const { data } = await this.call('model/list', { limit: 100, includeHidden: false })
+      const { data } = await this.call('model/list', {
+        limit: 100,
+        includeHidden: false,
+      })
       return data
         .filter((m) => m.model && !m.hidden)
         .map((m) => ({
@@ -206,9 +243,16 @@ export class Codex {
   async preferences(threadId) {
     const live = this.hosted(threadId)
     if (live) return { ...live, editable: true }
-    const { thread } = await this.call('thread/read', { threadId, includeTurns: false })
+    const { thread } = await this.call('thread/read', {
+      threadId,
+      includeTurns: false,
+    })
     if (thread?.id !== threadId || thread.ephemeral) throw new Fault('此会话不可用。', 404)
-    return { model: thread.model, effort: thread.reasoningEffort, editable: false }
+    return {
+      model: thread.model,
+      effort: thread.reasoningEffort,
+      editable: false,
+    }
   }
   async configure(threadId, model, effort, authorized = () => true) {
     const options = await this.validate(model, effort)
@@ -221,13 +265,25 @@ export class Codex {
   }
   async createMobile(base, text, clientId, model, effort, canStart) {
     const options = await this.validate(model, effort)
-    const { thread } = await this.call('thread/read', { threadId: base, includeTurns: false })
-    if (thread.id !== base || !thread.cwd || thread.ephemeral) throw new Fault('无法打开所选项目。', 400)
-    const worker = new Codex({ exe: this.exe, env: this.env, cwd: thread.cwd, args: this.args })
+    const { thread } = await this.call('thread/read', {
+      threadId: base,
+      includeTurns: false,
+    })
+    if (thread.id !== base || !thread.cwd || thread.ephemeral)
+      throw new Fault('无法打开所选项目。', 400)
+    const worker = new Codex({
+      exe: this.exe,
+      env: this.env,
+      cwd: thread.cwd,
+      args: this.args,
+    })
     try {
       const rpc = await worker.connection()
       if (!canStart()) throw new Fault('授权已变更。', 403)
-      const res = await rpc('thread/start', { cwd: thread.cwd, model: options.model })
+      const res = await rpc('thread/start', {
+        cwd: thread.cwd,
+        model: options.model,
+      })
       const id = res.thread.id
       if (!id || id === base || !canStart()) throw new Fault('无法创建会话。', 403)
       await rpc('turn/start', {
@@ -268,7 +324,10 @@ export class Codex {
     })
   }
   async info(threadId) {
-    const { thread } = await this.call('thread/read', { threadId, includeTurns: false })
+    const { thread } = await this.call('thread/read', {
+      threadId,
+      includeTurns: false,
+    })
     if (thread?.id !== threadId || thread.ephemeral) throw new Fault('此会话不可用。', 404)
     return summary(thread)
   }
@@ -298,9 +357,11 @@ export class Codex {
           itemsView: 'full',
         })
         entries = r.data.flatMap((t) =>
-          [...t.items]
-            .reverse()
-            .map((item) => ({ item, turnId: t.id, startedAtMs: t.startedAt * 1000 })),
+          [...t.items].reverse().map((item) => ({
+            item,
+            turnId: t.id,
+            startedAtMs: t.startedAt * 1000,
+          })),
         )
         if (r.nextCursor) next = 'turn:' + r.nextCursor
       }
@@ -314,7 +375,8 @@ export class Codex {
     const load = async () => {
       let page = await read(cursor)
       // Long tool runs can fill an entire page with non-text events.
-      for (let i = 0; !page.messages.length && page.cursor && i < 4; i++) page = await read(page.cursor)
+      for (let i = 0; !page.messages.length && page.cursor && i < 4; i++)
+        page = await read(page.cursor)
       return page
     }
     return cursor ? load() : this.memo('page:' + threadId, 1500, load)
@@ -331,7 +393,11 @@ export class Codex {
     return this.memo('queue:' + threadId, 1500, async () => {
       const r = await this.call('thread/queue/list', { threadId, limit: 100 })
       return r.data
-        .map((q) => ({ id: q.id, clientId: q.clientUserMessageId, text: displayInput(q.input).text }))
+        .map((q) => ({
+          id: q.id,
+          clientId: q.clientUserMessageId,
+          text: displayInput(q.input).text,
+        }))
         .filter((q) => q.text)
     })
   }
@@ -394,7 +460,10 @@ function displayInput(content) {
 }
 export function visible({ item: i, turnId, startedAtMs, completedAtMs }) {
   if (!i || !i.id || i.moderation?.moderated) return null
-  const common = { id: turnId + ':' + i.id, time: startedAtMs || completedAtMs || null }
+  const common = {
+    id: turnId + ':' + i.id,
+    time: startedAtMs || completedAtMs || null,
+  }
   if (i.type === 'userMessage') {
     const body = displayInput(i.content)
     return body.text ? { ...common, role: 'user', ...body, clientId: i.clientId || null } : null
@@ -404,7 +473,12 @@ export function visible({ item: i, turnId, startedAtMs, completedAtMs }) {
     i.text &&
     (!i.phase || ['commentary', 'final_answer'].includes(i.phase))
   )
-    return { ...common, role: 'agent', text: i.text, phase: i.phase || 'final_answer' }
+    return {
+      ...common,
+      role: 'agent',
+      text: i.text,
+      phase: i.phase || 'final_answer',
+    }
   return null
 }
 function summary(t) {
