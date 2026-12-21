@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { X, Search, Check, Copy, Monitor, Sun, Moon, AlertCircle } from 'lucide-preact'
+import { X, RefreshCw, Search, Check, Copy, Monitor, Sun, Moon, AlertCircle } from 'lucide-preact'
 import { api, copy, time } from './api'
 export { version } from '../package.json'
 function duration(m) {
@@ -13,64 +13,76 @@ export function Usage({ allowed }) {
   const [result, set] = useState(null)
   const [error, fail] = useState('')
   const [busy, wait] = useState(false)
-  async function read() {
-    wait(true)
-    fail('')
-    try {
-      set(await api('usage'))
-    } catch {
-      set(null)
-      fail('暂时无法读取额度，请检查电脑端版本、授权和登录状态。')
-    } finally {
-      wait(false)
-    }
-  }
+  const refresh = usePoll(
+    async (cancelled) => {
+      wait(true)
+      try {
+        const data = await api('usage')
+        if (!cancelled()) {
+          set(data)
+          fail('')
+        }
+      } catch (e) {
+        if (cancelled()) return
+        set(null)
+        fail(
+          e.code === 'restricted'
+            ? '请在电脑上为这台手机开启「查看额度」。'
+            : e.code === 'usage_empty'
+              ? '当前账户未提供额度信息。'
+              : e.code === 'timeout'
+                ? '额度查询超时，请检查电脑网络。'
+                : '暂时无法读取额度，请检查电脑网络和 Codex 登录状态。',
+        )
+      } finally {
+        if (!cancelled()) wait(false)
+      }
+    },
+    60000,
+    [allowed],
+    allowed,
+  )
+
   return (
-    <section class="quota" aria-label="Codex 额度">
+    <section class="usagePanel" aria-label="Codex 额度" aria-busy={busy}>
       <div class="row">
         <b class="grow">Codex 额度</b>
         {allowed && (
-          <button class="action" disabled={busy} onClick={read}>
-            {busy ? '读取中…' : result ? '刷新额度' : '查看额度'}
+          <button class="action" disabled={busy} onClick={refresh} aria-label="刷新额度">
+            <RefreshCw size={13} class={busy ? 'spin' : ''} />
+            {busy ? '读取中…' : error ? '重试' : result ? time(result.checked) + ' 更新' : '刷新'}
           </button>
         )}
       </div>
       {!allowed ? (
         <small>在电脑的设备列表中为此手机开启「查看额度」。</small>
+      ) : error ? (
+        <small role="status">{error}</small>
       ) : (
-        <div aria-live="polite">
-          {error && <small>{error}</small>}
-          {result && (
-            <>
-              {result.windows.map(({ minutes, remaining, reset }, i) => (
-                <div key={i} class="quotaWindow">
-                  <div class="row">
-                    <span class="grow">{duration(minutes)}</span>
-                    <b>剩余 {remaining}%</b>
-                  </div>
-                  <progress
-                    value={remaining}
-                    max="100"
-                    aria-label={duration(minutes) + '剩余额度'}
-                  />
-                  {reset && (
-                    <small>
-                      {new Date(reset).toLocaleString('zh-CN', {
+        result && (
+          <div class="usageWindows" aria-live="polite">
+            {result.windows.map(({ minutes, remaining, reset }, i) => (
+              <div class="usageWindow" key={i}>
+                <div class="usageValue">
+                  <span>{duration(minutes)}</span>
+                  <strong>剩余 {remaining}%</strong>
+                </div>
+                <progress value={remaining} max="100" aria-label={duration(minutes) + '剩余额度'} />
+                <small>
+                  {reset
+                    ? new Date(reset).toLocaleString('zh-CN', {
                         month: 'numeric',
                         day: 'numeric',
                         hour: '2-digit',
                         minute: '2-digit',
                         hourCycle: 'h23',
-                      })}{' '}
-                      重置
-                    </small>
-                  )}
-                </div>
-              ))}
-              <small>{time(result.checked)} 更新 · 电脑默认账户</small>
-            </>
-          )}
-        </div>
+                      }) + ' 重置'
+                    : '未提供重置时间'}
+                </small>
+              </div>
+            ))}
+          </div>
+        )
       )}
     </section>
   )

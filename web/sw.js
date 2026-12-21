@@ -1,5 +1,5 @@
 // Never cache API responses, sessions, or cross-origin requests.
-const version = 'codexmaster-shell-5'
+const version = 'codexmaster-shell-6'
 const shell = new Set([
   '/',
   '/index.html',

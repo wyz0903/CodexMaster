@@ -586,7 +586,49 @@ test('usage exposes only validated windows and shares pending reads', async () =
   old.call = async () => ({
     rateLimits: { primary: { usedPercent: 'private' } },
   })
-  await assert.rejects(old.usage(), /无法读取额度/)
+  await assert.rejects(old.usage(), /暂未提供/)
+})
+test('stale quota connection recovers independently of conversations and closes on stop', async () => {
+  const c = new Codex()
+  let reads = 0,
+    workers = 0,
+    closed = 0
+  c.call = async () => {
+    reads++
+    throw Error('private')
+  }
+  c.newUsageWorker = () => {
+    workers++
+    return {
+      stop: () => closed++,
+      call: async () => ({
+        rateLimitsByLimitId: { codex: {} },
+        rateLimits: { secondary: { usedPercent: 34, windowDurationMins: 10080 } },
+      }),
+    }
+  }
+  const [a, b] = await Promise.all([c.usage(), c.usage()])
+  assert.equal(a, b)
+  assert.equal(a.windows[0].remaining, 66)
+  c.cache.clear()
+  await c.usage()
+  assert.deepEqual([reads, workers, closed], [1, 1, 0])
+  assert(!c.stopped)
+  c.stop()
+  assert.equal(closed, 1)
+  await assert.rejects(c.usage())
+})
+test('usage retry never returns provider details', async () => {
+  const c = new Codex()
+  c.call = async () => {
+    throw Error('private')
+  }
+  c.newUsageWorker = () => ({ stop() {}, call: c.call })
+  await assert.rejects(
+    c.usage(),
+    (e) => e.code === 'usage_unavailable' && !e.message.includes('private'),
+  )
+  assert.equal(c.usageWorker, null)
 })
 test('usage requires explicit device permission even while requests are pending', async (t) => {
   const f = await fixture()

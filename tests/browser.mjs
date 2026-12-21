@@ -25,7 +25,16 @@ const click = (p, text) => p.getByText(text, { exact: true }).first().click()
 let mobile
 try {
   await testHistory(browser, f.url)
+  f.codex.usage = async () => ({
+    checked: Date.now(),
+    windows: [
+      { minutes: 300, remaining: 78, reset: Date.now() + 3600000 },
+      { minutes: 10080, remaining: 45, reset: Date.now() + 345600000 },
+    ],
+  })
   await pc.goto(f.url)
+  await pc.locator('.catalog .usagePanel').getByText('剩余 78%').waitFor()
+  await pc.locator('.catalog .usagePanel').getByText('剩余 45%').waitFor()
   await pc.locator('.threadRow').first().waitFor()
   // Only the dashboard shell is needed to manage sharing.
   assert.deepEqual(
@@ -44,12 +53,7 @@ try {
   await pc.emulateMedia({ colorScheme: 'dark' })
   await pc.locator('html[data-theme=dark]').waitFor()
   await pc.getByLabel('设置', { exact: true }).click()
-  f.codex.usage = async () => ({
-    checked: Date.now(),
-    windows: [{ minutes: 300, remaining: 78, reset: Date.now() + 3600000 }],
-  })
-  await click(pc, '查看额度')
-  await pc.getByText('剩余 78%').waitFor()
+  await pc.locator('.preferences .usagePanel').getByText('剩余 78%').waitFor()
   await click(pc, '浅色')
   await pc.reload()
   await pc.locator('html[data-theme=light]').waitFor()
@@ -156,11 +160,17 @@ try {
   const usagePermission = pc.getByRole('checkbox', { name: '查看额度' })
   assert.equal(await usagePermission.isChecked(), false)
   await usagePermission.click()
-  await click(mobile, '查看额度')
+  await mobile.getByText('剩余 78%').waitFor()
+  await shot(mobile, 'usage-settings')
+  await mobile.getByLabel('会话', { exact: true }).click()
+  await mobile.locator('.usagePanel').getByText('剩余 45%').waitFor()
+  assert(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await shot(mobile, 'usage-list')
   await mobile.getByText('剩余 78%').waitFor()
   assert.equal(await usagePermission.isChecked(), true)
   await usagePermission.click()
   await mobile.getByText('剩余 78%').waitFor({ state: 'detached' })
+  await mobile.getByLabel('设置', { exact: true }).click()
   await click(mobile, '深色')
   await mobile.getByLabel('会话', { exact: true }).click()
   await mobile.reload()

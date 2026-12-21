@@ -344,6 +344,7 @@ export function Admin() {
       <ErrorBox text={error} />
       <main class="desk">
         <section class="catalog pane">
+          <Usage allowed />
           <div class="tools" ref={searchArea}>
             <div class="row">
               <h2>会话</h2>

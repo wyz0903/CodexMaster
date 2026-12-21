@@ -908,6 +908,7 @@ function Mobile() {
         <Recover error={error} retry={refresh} repair={() => repair(true)} />
         {tab === 'chats' ? (
           <>
+            {usage && <Usage allowed />}
             <div class="mobileTools">
               <div class="tabs">
                 <button aria-pressed={!unread} onClick={() => filter(false)}>

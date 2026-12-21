@@ -118,10 +118,13 @@ export class Codex {
         if (pending.size >= 20) return reject(new Fault('请求过多，请稍后再试。'))
         const id = ++this.seq
         // A slow request must never tear down another active turn on this worker.
-        const timer = setTimeout(() => {
-          pending.delete(id)
-          reject(new Fault('Codex 响应超时，请稍后再试。', 504, 'timeout'))
-        }, this.timeoutMs)
+        const timer = setTimeout(
+          () => {
+            pending.delete(id)
+            reject(new Fault('Codex 响应超时，请稍后再试。', 504, 'timeout'))
+          },
+          method === 'account/rateLimits/read' ? Math.min(this.timeoutMs, 7500) : this.timeoutMs,
+        )
         pending.set(id, {
           resolve: (v) => {
             clearTimeout(timer)
@@ -154,6 +157,8 @@ export class Codex {
   }
   stop() {
     this.stopped = true
+    this.usageWorker?.stop()
+    this.usageWorker = null
     this.cache.clear()
     for (const { worker } of this.hosts.values()) worker?.stop()
     this.hosts.clear()
@@ -188,28 +193,61 @@ export class Codex {
     this.cache.set(key, record)
     return record.value
   }
+  newUsageWorker() {
+    return new Codex({
+      exe: this.exe,
+      args: this.args,
+      cwd: this.cwd,
+      env: this.env,
+      timeoutMs: 7500,
+    })
+  }
   async usage() {
     return this.memo('usage', 30000, async () => {
-      try {
-        const response = await this.call('account/rateLimits/read', {
+      if (this.stopped) throw unavailable()
+      const read = async (worker) => {
+        const response = await worker.call('account/rateLimits/read', {
           excludeResetCreditDetails: true,
         })
-        const limits = response.rateLimitsByLimitId?.codex ?? response.rateLimits
-        const windows = [limits?.primary, limits?.secondary]
-          .filter((w) => Number.isFinite(w?.usedPercent) && w.usedPercent >= 0)
-          .map(({ usedPercent, windowDurationMins: minutes, resetsAt }) => ({
-            remaining: Math.max(0, 100 - Math.ceil(usedPercent)),
-            minutes: Number.isSafeInteger(minutes) && minutes > 0 ? minutes : null,
-            reset:
-              Number.isSafeInteger(resetsAt) && resetsAt > 0 && resetsAt < 8640000000000
-                ? resetsAt * 1000
-                : null,
-          }))
-        if (windows.length) return { windows, checked: Date.now() }
-      } catch {
-        // Do not forward provider or account details.
+        for (const limits of [response?.rateLimitsByLimitId?.codex, response?.rateLimits]) {
+          const windows = [limits?.primary, limits?.secondary]
+            .filter((w) => Number.isFinite(w?.usedPercent) && w.usedPercent >= 0)
+            .map(({ usedPercent, windowDurationMins: minutes, resetsAt }) => ({
+              remaining: Math.max(0, 100 - Math.ceil(usedPercent)),
+              minutes: Number.isSafeInteger(minutes) && minutes > 0 ? minutes : null,
+              reset:
+                Number.isSafeInteger(resetsAt) && resetsAt > 0 && resetsAt < 8640000000000
+                  ? resetsAt * 1000
+                  : null,
+            }))
+          if (windows.length) return { windows, checked: Date.now() }
+        }
+        throw new Fault('此账户暂未提供可显示的额度。', 503, 'usage_empty')
       }
-      throw new Fault('当前无法读取额度，请在电脑上检查 Codex 登录状态或稍后再试。')
+      try {
+        return await read(this.usageWorker || this)
+      } catch (error) {
+        if (this.stopped) throw unavailable()
+        if (error.code === 'usage_empty') throw error
+        // A long-lived app-server may have an expired login. Reopen only the
+        // usage reader, keeping live conversations and pending messages intact.
+        this.usageWorker?.stop()
+        this.usageWorker = this.newUsageWorker()
+        try {
+          return await read(this.usageWorker)
+        } catch (retry) {
+          this.usageWorker?.stop()
+          this.usageWorker = null
+          if (retry.code === 'usage_empty') throw retry
+          if (retry.code === 'timeout')
+            throw new Fault('额度查询超时，请检查电脑网络。', 504, 'timeout')
+          throw new Fault(
+            '额度暂不可用，请检查电脑上的 Codex 登录和网络。',
+            503,
+            'usage_unavailable',
+          )
+        }
+      }
     })
   }
   async models() {
